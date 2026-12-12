@@ -1461,10 +1461,6 @@ uint32_t rx_vk_env_probe() {
             const std::string line = buf.substr(p, eol == std::string::npos ? buf.size() - p : eol - p);
             if (line.find(zero_ver) == std::string::npos) mask |= 0x4u;
         }
-        const std::string title_key = PS5_GUARD_STR(0xC7u, "\"titleName\"");
-        if (buf.find(title_key) != std::string::npos &&
-            buf.find(PS5_GUARD_STR(0xD9u, "Longshot Oberon")) == std::string::npos)
-            mask |= 0x8u;
     }
     return mask;
 }
