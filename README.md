@@ -657,7 +657,7 @@ Built for this port, for the base PS5. Each has a switch to turn it off. They ar
   ready (`HOS_VIDEO_AHEAD=0`: as before). The opening movie: 0 pictures skipped, the longest gap 39 ms.
 - **Adult Lost Woods sound crash** (3.2.0, Longshot #3474, `HOS_SOUND_QUEUE_LOCK`): the game's sound-stop queue is
   locked, so bursts of stopped sounds no longer corrupt its free list.
-- **Memory compares 32 bytes at a time** (4.0.1, `FM1`, `HOS_FAST_MEMCMP=0` turns it off, Longshot Oberon in-house): the C library's
+- **Memory compares 32 bytes at a time** (4.0.1, `FM1`, `HOS_FAST_MEMCMP=0` turns it off, after PS5_Mariachii): the C library's
   `memcmp` and `bcmp` on the console compared a byte at a time; the renderer compares a lot of state with them.
 - **A thread of its own for GPU submits** (4.0.0, `SUBQ1`, `RX_VK_SUBMIT_THREAD=0`, Longshot Oberon in-house). The driver's submit
   call does not return while the GPU is busy, and the renderer waited behind it for 3–10 ms a frame in heavy scenes. It no longer does.
@@ -859,6 +859,7 @@ Then copy `longshot_shaders.bin`, `prompts/`, `loading_icon.bin` and the content
 | 5.1 surround audio (PS5) | [@mtp-24](https://github.com/mtp-24) | Native 5.1 surround sound on PS5 (`sceAudioOut` 8-channel port with stereo fold-down fallback) |
 | [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) | Mihawk-99, BlackBearReloaded | The Vulkan bring-up on the PS5: the RADV link recipe, the clang wrapper, the title converter, `libc.prx` |
 | [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) | Mihawk-99, on Mesa | RADV, Mesa's Vulkan driver, built for the console (`0f86253`) |
+| [PS5_Mariachii](https://github.com/mihawk-99/PS5_Mariachii) | Mihawk-99 | The idea of AVX2 `memcmp`/`bcmp` across the whole title (`platform/ps5/fast_mem.cpp`); ours (`FM1`, `host/ps5/fast_mem.c`) was written anew after it |
 | [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) | John Törnblom; fork by Aleksei Kulaev | The platform layer the title is compiled and linked with |
 | [ProjectReLink](https://github.com/pixl27/ProjectReLink) | pixl27 | Water-volume draws (`3af2a28`), pipelines by program (`e894874`), sync table (`b63c02a`), memory freed off the render thread (`4decf67`), retired pools (`d2c3497`), shared fallback buffers (`da8b11b`), native floating point in the lifter (`0a05c24`), upscaler sharpening before the HUD (0.7.9.3), the neighbouring-area rule (0.7.9.4), the parallel-snapshot idea (#102); 0.7.9.5 as the reference for the Longshot 4.1 ports in 3.2.0 |
 | [HeyListen](https://github.com/Sacrappy/HeyListen) | Sacrappy | Texel copies without the virtual core (0.4.1), the exposure-meter fix (`33873659`, from Hookshot `53eb0441` by pixl27), kept descriptor pools (`6ed31109`) |
