@@ -48,7 +48,7 @@ RDNA2-class GPU driven through RADV, Mesa's Vulkan driver, built for the console
 The game's ARM64 code is translated to C ahead of time and compiled for the console's Zen 2 CPU. The game's NVN graphics
 calls are recorded and replayed through Vulkan, and its shaders are translated to SPIR-V. Nothing is emulated at run time.
 
-**The builder.** This repository holds no game files. Its release zip (`longshot-oberon-4.0.0.zip`) carries the source
+**The builder.** This repository holds no game files. Its release zip (`longshot-oberon-4.0.1.zip`) carries the source
 and every tool the build needs, prebuilt for Linux and for Windows: the compiler, Python, the PS5 payload SDK, the graphics
 driver, FFmpeg and the rest. Put your own game file in the unzipped `longshot_oberon` folder and run the builder for your
 system, `bash build.sh` on Linux or WSL, or double-click `build.cmd` on Windows. Both make the same `eboot.bin` from the
@@ -83,6 +83,8 @@ What was taken from Longshot, release by release and PR by PR, is in the [Credit
 ## Status and performance
 
 > [!NOTE]
+> **4.0.1: Lossless Scaling 3.3 (LSFG 4) supported, a debug menu fix.** The `Lossless.dll` of Lossless Scaling 3.3 now works: its new LSFG 4 runs, and LSFG 3.1 still runs from the DLL of 3.2.2 and earlier. The Debug tab's inventory editor shows a change the moment you make it, and an amount moves by as many as you pressed. Updating keeps your whole shader cache.
+>
 > **4.0.0: Lossless Scaling frame generation, a smoother locked 30, and memory that no longer fills up over long sessions.**
 > Frames can now be made by Lossless Scaling from your own `Lossless.dll`, with a guide written for this port that takes away its ghosting and judder: see [Lossless frame generation](#lossless-frame-generation).
 > The renderer no longer waits inside the graphics driver, used memory is given back while you play, the frozen Zora's Domain went from about 16 to 30 fps, and the Ice Cavern's icicles no longer flicker.
@@ -197,6 +199,9 @@ Median 1,631 draws a frame in those runs. Routes differ between runs and version
 **Since 4.0.0 this is the preferred way to play.** The game draws a steady 30, and the frame between each two is made by
 Lossless Scaling's frame generation, read from **your own** `Lossless.dll`. Nothing of Lossless Scaling is included.
 
+**Supported:** the `Lossless.dll` of Lossless Scaling **3.3** (LSFG 4, since 4.0.1) and of **3.2.2 and earlier** (LSFG 3.1). The title
+uses whichever your DLL has.
+
 It is not Lossless Scaling as it runs on a PC. On top of the manual work already done for FSR 3.1's frame generation (the HUD
 kept out, fades, speech bubbles, menus, cuts and pacing), it was heavily reworked and optimized for this game to take away
 ghosting and judder:
@@ -256,15 +261,15 @@ Without the file, AMD FSR 3.1 makes the frames as before. Everything that was ma
 
 ### Build the title
 
-1. Download the release zip (`longshot-oberon-4.0.0.zip`) from the [Releases](../../releases) page. On plain Windows,
+1. Download the release zip (`longshot-oberon-4.0.1.zip`) from the [Releases](../../releases) page. On plain Windows,
    skip to [Build on Windows](#build-on-windows-no-wsl).
 2. Unzip it **inside Linux or WSL** (your Linux home folder, not a Windows drive: it builds several times faster there).
    On WSL, open *Ubuntu* and run:
    ```bash
    cd ~
-   cp /mnt/c/Users/<you>/Downloads/longshot-oberon-4.0.0.zip .
+   cp /mnt/c/Users/<you>/Downloads/longshot-oberon-4.0.1.zip .
    sudo apt install -y unzip    # if unzip is missing
-   unzip longshot-oberon-4.0.0.zip
+   unzip longshot-oberon-4.0.1.zip
    cd longshot_oberon
    ```
 3. Build, giving it your game file (a Windows path is under `/mnt/<drive>/`):
@@ -304,7 +309,7 @@ The PS5 payload SDK, PS5_Vulkan, FFmpeg and zstd still come from the zip. Allow 
 
 ```bash
 brew install llvm lld coreutils python@3.12
-unzip longshot-oberon-4.0.0.zip
+unzip longshot-oberon-4.0.1.zip
 cd longshot_oberon
 "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt      # capstone, unicorn, numpy, zstandard, lz4, and the prompt tools
@@ -608,6 +613,9 @@ Built for this port, for the base PS5. Each has a switch to turn it off. They ar
   flickered at 30 Hz while the box was up. Fades that move (a skipped cutscene, an area's fade) keep it.
 - **FSR 3.1 without its jitter** (3.3.0, `RX_VK_FSR_JITTER=0` in the shipped `longshot_env.txt`). See [Known issues](#status-and-performance).
 
+- **Lossless Scaling 3.3 and its LSFG 4** (4.0.1, `LSG6`, `RX_VK_LOSSLESS_VERSION=3` keeps 3.1 with the new DLL, Longshot Oberon
+  in-house): the new DLL carries its shaders only as Direct3D bytecode, so the title translates them on the console. See
+  [LOSSLESS.MD](LOSSLESS.MD#lsfg-4-lossless-scaling-33).
 - **Lossless Scaling frame generation** (4.0.0, `LSG1` to `LSG5`, Longshot Oberon in-house, after lsfg-vk). See
   [Lossless frame generation](#lossless-frame-generation) and [LOSSLESS.MD](LOSSLESS.MD).
 - **The frozen Zora's Domain** (4.0.0, `FBRUN1`, `RX_VK_FEEDBACK_RUNS=0`, Longshot Oberon in-house): its snow is drawn in long
@@ -649,6 +657,8 @@ Built for this port, for the base PS5. Each has a switch to turn it off. They ar
   ready (`HOS_VIDEO_AHEAD=0`: as before). The opening movie: 0 pictures skipped, the longest gap 39 ms.
 - **Adult Lost Woods sound crash** (3.2.0, Longshot #3474, `HOS_SOUND_QUEUE_LOCK`): the game's sound-stop queue is
   locked, so bursts of stopped sounds no longer corrupt its free list.
+- **Memory compares 32 bytes at a time** (4.0.1, `FM1`, `HOS_FAST_MEMCMP=0` turns it off, Longshot Oberon in-house): the C library's
+  `memcmp` and `bcmp` on the console compared a byte at a time; the renderer compares a lot of state with them.
 - **A thread of its own for GPU submits** (4.0.0, `SUBQ1`, `RX_VK_SUBMIT_THREAD=0`, Longshot Oberon in-house). The driver's submit
   call does not return while the GPU is busy, and the renderer waited behind it for 3–10 ms a frame in heavy scenes. It no longer does.
 - **Pipelines kept** (4.0.0, `PIPEKEEP1`, `WAITK1`, `VSTAND1`, Longshot Oberon in-house): pipelines of an area are no longer thrown
@@ -760,6 +770,7 @@ Each change was TESTED AND FIXED on its own, with a backup and an off switch, an
 | Rain fading under FSR (3.3.0) | The graveyard's rain gone while the camera held still | Thin streaks gave a reactive mask of only 0.02–0.04 | A boost for thin streaks (`REACTIVE5`) |
 | Temple of Time text box flicker (3.3.0) | Light shafts and walls switching brightness every other frame | Frame generation's fade model applied to the box's uneven spotlight | Only fades that move use it (`FL3`) |
 | Sacred Realm water and platform flicker (3.3.0) | A glow layer gone every 3, 3, 4 frames | FSR 3.1's 10-step jitter: effect layers without the scene's jitter dropped in 3 of its steps | `RX_VK_FSR_JITTER=0`. Ruled out first: frame generation, the reactive mask, occlusion queries, the reflection cube, late light records, 30 vs 60 fps |
+| Inventory editor not updating (4.0.1) | Unlock, relock and amounts shown only after closing and reopening the menu; an amount moved by one whatever the presses | Every edit went into one slot the game takes once a frame | Edits queued and the card updated at once (`INV2`) |
 | Frozen Zora's Domain at 16 fps (4.0.0, #47) | GPU at 42–47 ms a frame, 290–510 passes | The snow's draws each read the target they write, and each got a pass of its own | Such runs kept in one pass (`FBRUN1`), the mesh fallback in batches: about 30 fps, GPU about 14 ms |
 | Icicles flickering in the Ice Cavern (4.0.0, #47) | The icicles dark every other frame, also without frame generation | A cached uniform bank marked as checked although only its first part was: the icicles read another draw's light data | The cache remembers how much was compared (`BANKCACHE1`). Ruled out first: the light tables, culling, late readbacks, occlusion queries, barriers |
 | Memory shrinking over a session (4.0.0, #45) | Free memory from about 1.5 GB to 630–900 MB, then blurry ground and hitches | Memory read from files or handed to the GPU stayed marked as in use for good | Uses counted and let go (`PIN1`), large blocks in a heap of their own |
@@ -780,7 +791,7 @@ The [release zip](#build-the-title) is this repository plus `deps/`. The build s
 git clone https://github.com/rimidalv333/longshot-oberon.git
 cd longshot-oberon
 # take deps/ from the release zip of the same version (it holds the Linux and the Windows tools):
-unzip -q ../longshot-oberon-4.0.0.zip 'longshot_oberon/deps/*' -d /tmp/lo && mv /tmp/lo/longshot_oberon/deps .
+unzip -q ../longshot-oberon-4.0.1.zip 'longshot_oberon/deps/*' -d /tmp/lo && mv /tmp/lo/longshot_oberon/deps .
 bash build.sh /path/to/oot.nup    # or, on Windows, build.cmd
 ```
 
@@ -791,7 +802,7 @@ What `build.sh` runs, step by step, if you want to do it by hand (from the repos
 ulimit -s unlimited
 export PS5_CLANG=$PWD/deps/llvm/bin/clang LLVM_CONFIG=$PWD/deps/llvm/bin/llvm-config \
        PS5_PAYLOAD_SDK=$PWD/deps/ps5-payload-sdk PS5_VULKAN=$PWD/deps/PS5_Vulkan \
-       PS5_MIHAWKGEN=$PWD/deps/PS5_MihawkGen PS5_DEPS=$PWD/deps
+       PS5_DEPS=$PWD/deps
 # 1. the game's program out of the .nup, lifted to C with Longshot's hot list
 python3 -I nx2/nup.py oot.nup --only exefs --extract work/game
 OOT_WORK=$PWD/work/lift A64_HOT_FUNCS=$PWD/ps5/profiles/hot_funcs_longshot_v3.txt A64_HOT_CHUNK=1 \
@@ -848,7 +859,6 @@ Then copy `longshot_shaders.bin`, `prompts/`, `loading_icon.bin` and the content
 | 5.1 surround audio (PS5) | [@mtp-24](https://github.com/mtp-24) | Native 5.1 surround sound on PS5 (`sceAudioOut` 8-channel port with stereo fold-down fallback) |
 | [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) | Mihawk-99, BlackBearReloaded | The Vulkan bring-up on the PS5: the RADV link recipe, the clang wrapper, the title converter, `libc.prx` |
 | [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) | Mihawk-99, on Mesa | RADV, Mesa's Vulkan driver, built for the console (`0f86253`) |
-| [PS5_MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen) | Mihawk-99 | Frame generation, compiled in with its trained network |
 | [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) | John Törnblom; fork by Aleksei Kulaev | The platform layer the title is compiled and linked with |
 | [ProjectReLink](https://github.com/pixl27/ProjectReLink) | pixl27 | Water-volume draws (`3af2a28`), pipelines by program (`e894874`), sync table (`b63c02a`), memory freed off the render thread (`4decf67`), retired pools (`d2c3497`), shared fallback buffers (`da8b11b`), native floating point in the lifter (`0a05c24`), upscaler sharpening before the HUD (0.7.9.3), the neighbouring-area rule (0.7.9.4), the parallel-snapshot idea (#102); 0.7.9.5 as the reference for the Longshot 4.1 ports in 3.2.0 |
 | [HeyListen](https://github.com/Sacrappy/HeyListen) | Sacrappy | Texel copies without the virtual core (0.4.1), the exposure-meter fix (`33873659`, from Hookshot `53eb0441` by pixl27), kept descriptor pools (`6ed31109`) |

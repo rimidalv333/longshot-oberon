@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1961,6 +1962,35 @@ constexpr ItemSections make_item_sections() {
 }
 constexpr ItemSections item_sections = make_item_sections();
 std::atomic<int> item_counts[kItems];   // (-1 until the game side reports: OOT_CHEAT_ITEM_BASE + i)
+// (2026-12-20, INV2) Item edits queued, not one slot. The game takes one action a frame from cheat_action, so presses made
+// before it took one replaced each other: an amount moved by one whatever the presses, and the page kept the old count until
+// the game's next report reached a reopened menu (a player's report). Each press is queued now (an item's amount presses in a
+// row added together), and its card shows what it will be at once. The game's reports of that item are left out for a moment:
+// the frame that takes an edit reports the counts before making it
+std::mutex item_q_mu;
+std::deque<int> item_q;
+std::atomic<int64_t> item_hold_until[kItems];
+int64_t item_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+/// op: 64 + the amount's change, or 200 (unlock, or relock all of it)
+void item_edit(int item, int op) {
+    const int have = item_counts[item].load(std::memory_order_relaxed);
+    if (have < 0) return;
+    {
+        std::lock_guard lk(item_q_mu);
+        bool joined = false;
+        if (op != 200 && !item_q.empty()) {   // (the last queued one this item's amount too: added up, within -63..63)
+            int& last = item_q.back();
+            const int li = (last - OOT_CHEAT_ITEM_ACTION) / 256, lop = (last - OOT_CHEAT_ITEM_ACTION) % 256;
+            const int sum = lop + op - 64;
+            if (li == item && lop != 200 && sum >= 1 && sum <= 127) last += op - 64, joined = true;
+        }
+        if (!joined && item_q.size() < 256) item_q.push_back(OOT_CHEAT_ITEM_ACTION + item * 256 + op);
+    }
+    item_counts[item].store(op == 200 ? (have > 0 ? 0 : 1) : std::max(0, have + op - 64), std::memory_order_relaxed);
+    item_hold_until[item].store(item_now_ns() + 1500000000LL, std::memory_order_relaxed);
+}
 int item_choice = 0;
 int inventory_columns = 1, inventory_capacity = 1;   // (as last drawn: the cards in a row, on a page)
 int inventory_filter = 0;   // (All, then the item sections)
@@ -5595,7 +5625,19 @@ int menu_shadow_res() {
 }
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
-int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }
+int menu_take_cheat_action() {
+    {   // (INV2: the queued item edits first, one a frame)
+        std::lock_guard lk(item_q_mu);
+        if (!item_q.empty()) {
+            const int a = item_q.front();
+            item_q.pop_front();
+            const int i = (a - OOT_CHEAT_ITEM_ACTION) / 256;
+            if (i >= 0 && i < kItems) item_hold_until[i].store(item_now_ns() + 1000000000LL, std::memory_order_relaxed);
+            return a;
+        }
+    }
+    return cheat_action.exchange(0, std::memory_order_relaxed);
+}
 
 void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_w, uint32_t window_h) {
     const auto c = [](uint32_t v) { return (uint64_t)std::min(v, 0xffffu); };
@@ -5714,6 +5756,7 @@ void menu_option_set(int id, int value) {
         return;
     }
     if (id >= OOT_CHEAT_ITEM_BASE && id < OOT_CHEAT_ITEM_BASE + kItems) {   // (the game side's inventory counts)
+        if (item_now_ns() < item_hold_until[id - OOT_CHEAT_ITEM_BASE].load(std::memory_order_relaxed)) return;   // (INV2: an edit under way)
         if (item_counts[id - OOT_CHEAT_ITEM_BASE].exchange(value, std::memory_order_relaxed) != value && page == 4)
             menu_refresh = true;
         return;
@@ -6429,7 +6472,7 @@ void menu_tick() {
             changed = true;
         } else if (inventory_amount) {
             if (press[7]) inventory_amount = false, changed = true;
-            else if (press[3] || press[4]) cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 64 + (press[4] ? 1 : -1));
+            else if (press[3] || press[4]) item_edit(item_choice, 64 + (press[4] ? 1 : -1)), changed = true;   // (INV2)
         } else {
             // (the cards as drawn, inventory_columns to a row: the arrows move, Page Up and Down a page, Home and End the ends)
             const int begin = inventory_begin(), end = inventory_end();
@@ -6440,7 +6483,7 @@ void menu_tick() {
                 changed = true;
             } else if (press[7] && item_counts[item_choice].load(std::memory_order_relaxed) >= 0) {
                 if (item_kinds[item_choice]) inventory_amount = true, changed = true;   // (an amount: Left and Right change it)
-                else cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 200);   // (unlock or relock)
+                else item_edit(item_choice, 200), changed = true;   // (unlock or relock: INV2)
             }
             if (item_choice != chosen) inventory_reveal();   // (a click on a card: its page)
         }

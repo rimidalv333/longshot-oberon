@@ -534,6 +534,10 @@ static void load_longshot_env(void) {
     load_longshot_env_file();
 #ifdef __PROSPERO__
     ps5_env_defaults();
+    {   /* (2026-12-20, FM1) memcmp and bcmp 32 bytes at a time, host/ps5/fast_mem.c; HOS_FAST_MEMCMP=0: a byte at a time */
+        int hos_fast_mem_env(void);
+        hos_log("libc: memcmp and bcmp %s (FM1, HOS_FAST_MEMCMP)", hos_fast_mem_env() ? "32 bytes at a time" : "a byte at a time");
+    }
 #endif
 }
 static void load_longshot_env_file(void) {

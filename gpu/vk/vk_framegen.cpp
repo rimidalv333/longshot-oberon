@@ -2740,7 +2740,8 @@ int fsr3fi_frame(VkCommandBuffer cmd, OutSet& set, int prev, int cur, bool scene
         li.clip_jitter[0] = f.clip_jitter[0], li.clip_jitter[1] = f.clip_jitter[1];
         li.hud_apart = use_hudless;   // (LSG5)
         li.reset = in.reset, li.sequence = sequence;
-        li.allow_alloc = fv_room(64ull << 20) || (lsg4_on() && fg_room_over_reserve(72ull << 20));
+        const uint64_t more = lossless::more_room(uw, uh);   // (2026-12-20, LSG6: LSFG 4's images over 3.1's, 3 MB at 1080p; 3.1: 0)
+        li.allow_alloc = fv_room((64ull << 20) + more) || (lsg4_on() && fg_room_over_reserve((72ull << 20) + more));
         by_lossless = lossless::generate(cmd, li);
         frame_by_lossless = by_lossless != lossless::Result::Unavailable;
         // (FSR 3.1's images are not kept beside its: let go once it has made frames for a second)

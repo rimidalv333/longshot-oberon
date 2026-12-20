@@ -1,4 +1,6 @@
 // (LSG1) Lossless Scaling's frame generation from the player's own Lossless.dll: vk_lossless.h says what and whose.
+// (2026-12-20, LSG6) Lossless Scaling 3.3's DLL: its shaders are Direct3D bytecode only (dxbc_spirv.h makes them SPIR-V here),
+// and it brings LSFG 4 beside 3.1's chain (lsfg4_chain.h). A DLL with 3.1's SPIR-V (3.2 and before) runs 3.1 exactly as before.
 //
 // Three parts: the DLL's shaders taken out of its resources and their bindings read (take_shaders, adopt); the chain written
 // as a list of steps over named pictures (describe), from which the order, the barriers and the memory are worked out
@@ -18,6 +20,8 @@
 #include <utility>
 #include <vector>
 
+#include "dxbc_spirv.h"
+#include "lsfg4_chain.h"
 #include "vk_builtin_spv.h"
 #include "vk_gprof.h"
 #include "vk_jobs.h"
@@ -73,7 +77,7 @@ constexpr Shape kShapes[] = {
     {281, 1, 2, 6, 1}, {294, 0, 1, 1, 1}, {295, 0, 1, 1, 1}, {296, 0, 1, 1, 1}, {297, 1, 2, 2, 1},
 };
 constexpr size_t kShaders = std::size(kShapes);
-constexpr uint32_t kMostBindings = 16;
+constexpr uint32_t kMostBindings = 20;   // (LSFG 4's frame: 17)
 constexpr uint32_t kHalfFloatSet = 49;   // (the DLL's resource of shader n as half float SPIR-V: n + 49)
 
 /// The chain's shaders by what they do, and how many pictures go between them, for each set
@@ -92,6 +96,24 @@ bool full_set() {
         return e && *e ? *e == 'f' : kFullByDefault;
     }();
     return full;
+}
+
+/// (LSG6) Which of Lossless Scaling's frame generations: 3.1's chain (the DLL's SPIR-V, or 3.3's Direct3D bytecode made SPIR-V
+/// here) or LSFG 4 (Lossless Scaling 3.3's own, Direct3D bytecode only). RX_VK_LOSSLESS_VERSION=3 or 4; unset or auto: LSFG 4
+/// where the DLL has it, else 3.1
+int version_asked() {
+    static const int v = [] {
+        const char* e = getenv("RX_VK_LOSSLESS_VERSION");
+        return e && *e == '3' ? 3 : e && *e == '4' ? 4 : 0;
+    }();
+    return v;
+}
+std::atomic<int> version_loaded{0};   // (3 or 4 once loaded)
+/// (LSG6) A shader's Direct3D bytecode as SPIR-V, its minimum precision kept at 16 bits as 3.1's half float set does
+bool from_bytecode(const uint8_t* data, size_t bytes, std::vector<uint32_t>& code, std::string& why, dxbc_spirv::Info* info = nullptr) {
+    code.clear();
+    if (!data || bytes < 32) return why = "not there", false;
+    return dxbc_spirv::translate(data, bytes, code, why, {}, info);
 }
 
 size_t shape_index(uint16_t id) {
@@ -120,6 +142,9 @@ static_assert(sizeof(SwingPush) == 96);
 enum class Load : int { Idle, Running, Ready, NoFile, BadFile, NoDriver };
 std::atomic<int> load_state{(int)Load::Idle};
 std::array<Program, kShaders> programs;   // (written by the loading job, read once load_state says Ready)
+constexpr size_t kShaders4 = std::size(lsfg4::kShapes);
+std::array<Program, kShaders4> programs4;                    // (LSG6: LSFG 4's, in lsfg4::kShapes' order)
+std::array<std::array<uint8_t, 2>, kShaders4> samplers4{};   // (their samplers' registers: 0 the black border, 1 the edge)
 enum { kFigures, kGrow, kGround, kFill, kMark, kSpread, kWeight, kApply, kKeep, kGuidePasses };   // (fg_guide.comp's)
 Program guide_programs[kGuidePasses];
 bool guide_made = false;                  // (false: the made frame is left as it is)
@@ -322,6 +347,9 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out) {
     return ok;
 }
 
+Load load4(Resources& res, const std::string& from);
+bool load_helpers(const std::string& from, size_t file_bytes, size_t made, const char* kind);
+
 Load load_all() {
     std::vector<std::string> places;
     if (const char* e = getenv("RX_VK_LOSSLESS_DLL"); e && *e) places.push_back(e);
@@ -351,7 +379,17 @@ Load load_all() {
         logf("vk: lossless: %s is not a Windows DLL with resources", from.c_str());
         return Load::BadFile;
     }
-    size_t made = 0;
+    // (LSG6) LSFG 4 where the DLL has it and 3.1 is not asked for; 3.1's chain from its SPIR-V, else from its bytecode
+    const auto [first4, first4_bytes] = res.find(lsfg4::kShapes[0].id);
+    const bool has4 = first4 && first4_bytes >= 4 && std::memcmp(first4, "DXBC", 4) == 0;
+    if (version_asked() == 4 && !has4)
+        logf("vk: lossless: RX_VK_LOSSLESS_VERSION=4, but %s has no LSFG 4 (Lossless Scaling 3.3's): its 3.1 instead", from.c_str());
+    if (has4 && version_asked() != 3) {
+        const Load four = load4(res, from);
+        if (four != Load::Ready) return four;
+        return load_helpers(from, file.size(), kShaders4, "LSFG 4") ? Load::Ready : Load::NoDriver;
+    }
+    size_t made = 0, translated = 0;
     for (size_t i = 0; i < kShaders; i++) {
         const Shape& s = kShapes[i];
         if (s.use == (full_set() ? kLight : kFull)) continue;
@@ -360,6 +398,15 @@ Load load_all() {
         std::vector<uint32_t> code(bytes / 4);
         if (!code.empty()) std::memcpy(code.data(), data, code.size() * 4);
         std::string entry, why;
+        if (code.empty() || code[0] != 0x07230203) {   // (LSG6: Lossless Scaling 3.3: no SPIR-V, the same shader as bytecode)
+            const auto [dx, dx_bytes] = res.find(s.id);
+            if (!from_bytecode(dx, dx_bytes, code, why)) {
+                logf("vk: lossless: shader %u of %s cannot be used: %s (another version of Lossless Scaling?)", s.id, from.c_str(),
+                     why.c_str());
+                return Load::BadFile;
+            }
+            translated++;
+        }
         if (!adopt(code, s, entry, why)) {
             logf("vk: lossless: shader %u of %s cannot be used: %s (another version of Lossless Scaling?)", s.id, from.c_str(),
                  why.c_str());
@@ -375,6 +422,49 @@ Load load_all() {
             return Load::NoDriver;
         }
     }
+    version_loaded.store(3, std::memory_order_relaxed);
+    return load_helpers(from, file.size(), made, translated ? "3.1, made from its Direct3D bytecode," : nullptr) ? Load::Ready : Load::NoDriver;
+}
+
+/// (LSG6) LSFG 4's shaders: each made SPIR-V from its bytecode and checked against what lsfg4::kShapes says it binds
+Load load4(Resources& res, const std::string& from) {
+    uint32_t most = 0;
+    for (const lsfg4::Shape& s : lsfg4::kShapes) most = std::max(most, (uint32_t)s.constants + s.samplers + s.reads + s.writes);
+    if (dev.max_push_descriptors < most || most > kMostBindings || !storage_format(VK_FORMAT_R16G16_SFLOAT) ||
+        !storage_format(VK_FORMAT_R16_SFLOAT)) {
+        logf("vk: lossless: this driver lacks a picture format or the push descriptors LSFG 4 needs");
+        return Load::NoDriver;
+    }
+    for (size_t i = 0; i < kShaders4; i++) {
+        const lsfg4::Shape& s4 = lsfg4::kShapes[i];
+        const Shape s{s4.id, s4.constants, s4.samplers, s4.reads, s4.writes, kBoth};
+        const auto [data, bytes] = res.find(s.id);
+        std::vector<uint32_t> code;
+        std::string entry, why;
+        dxbc_spirv::Info info;
+        if (!from_bytecode(data, bytes, code, why, &info) || !adopt(code, s, entry, why) || info.samplers.size() != s.samplers) {
+            logf("vk: lossless: LSFG 4's shader %u of %s cannot be used: %s (another version of Lossless Scaling?)", s.id,
+                 from.c_str(), why.empty() ? "its samplers" : why.c_str());
+            return Load::BadFile;
+        }
+        for (size_t k = 0; k < info.samplers.size() && k < 2; k++) samplers4[i][k] = (uint8_t)info.samplers[k];
+        std::vector<VkDescriptorType> types;
+        types.insert(types.end(), s.constants, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+        types.insert(types.end(), s.samplers, VK_DESCRIPTOR_TYPE_SAMPLER);
+        types.insert(types.end(), s.reads, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+        types.insert(types.end(), s.writes, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+        if (!make_program(programs4[i], code.data(), code.size() * 4, entry.c_str(), types, 0)) {
+            logf("vk: lossless: the driver did not make LSFG 4's shader %u", s.id);
+            return Load::NoDriver;
+        }
+    }
+    version_loaded.store(4, std::memory_order_relaxed);
+    return Load::Ready;
+}
+
+/// The guide's and the turn's own shaders, whichever chain makes the frame; `kind`: how the log names the chain (null: 3.1's own
+/// SPIR-V, as before)
+bool load_helpers(const std::string& from, size_t file_bytes, size_t made, const char* kind) {
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     const VkDescriptorType I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     guide_made = make_program(guide_programs[kFigures], BUILTIN_SPV_ARGS(FG_GUIDE_FIGURES_COMP_SPV), "main", {I, I, S, S}, sizeof(GuidePush)) &&
@@ -391,9 +481,13 @@ Load load_all() {
                  make_program(swing_programs[2], BUILTIN_SPV_ARGS(FG_SWING_MADE_COMP_SPV), "main", {I, S, S, S, S, S, I, I, I}, sizeof(SwingPush)) &&
                  make_program(swing_programs[3], BUILTIN_SPV_ARGS(FG_SWING_KEEP_COMP_SPV), "main", {I, S, S}, sizeof(SwingPush));
     if (!guide_made) logf("vk: lossless: the guide's shaders were not made: its frames are shown as they are");
-    logf("vk: lossless: ready: %zu shaders of its %s set from %s (%zu bytes)", made, full_set() ? "full" : "light", from.c_str(),
-         file.size());
-    return Load::Ready;
+    if (!kind)
+        logf("vk: lossless: ready: %zu shaders of its %s set from %s (%zu bytes)", made, full_set() ? "full" : "light", from.c_str(),
+             file_bytes);
+    else
+        logf("vk: lossless: ready: %zu shaders of %s%s from %s (%zu bytes) (LSG6)", made, kind,
+             version_loaded.load(std::memory_order_relaxed) == 4 ? "" : full_set() ? " full set" : " light set", from.c_str(), file_bytes);
+    return true;
 }
 
 void start_loading() {
@@ -458,7 +552,9 @@ struct Chain {
     bool depth_marked = false;     // (LSG5: with its figures marked)
     bool cleared = false;
     uint64_t frame = 0, sequence = 0;
-    int known = 0;                 // (how many frames in a row it has read, kAges at most)
+    int known = 0;                 // (how many frames in a row it has read, `ages` at most)
+    bool four = false;             // (LSG6: LSFG 4's steps, their programs lsfg4::kShapes' and programs4)
+    int ages = kAges;              // (the frames a kept picture is kept for: 3.1's three, LSFG 4's two)
     uint64_t made = 0, held = 0, swung = 0;   // (swung: of those made, in a fast turn: LSG5)
 } chain;
 
@@ -567,16 +663,63 @@ void describe(Chain& c, uint32_t w, uint32_t h, float scale) {
     step(256, Blk::Middle, {kSampBlack, kSampEdge}, {{kBefore}, {kNow}, {motion}, {outline}, {hidden}}, {kMade}, 16, w, h);
 }
 
+/// (LSG6) LSFG 4's chain (lsfg4_chain.h) as this file's steps over pictures; false: pictures too small for it
+bool describe4(Chain& c, uint32_t w, uint32_t h, float scale) {
+    lsfg4::Chain d;
+    if (!lsfg4::describe(w, h, scale, d)) return false;
+    c.four = true, c.ages = 2;
+    for (const lsfg4::Picture& p : d.pictures) {
+        const VkFormat f = p.format == lsfg4::kRG16F ? VK_FORMAT_R16G16_SFLOAT : p.format == lsfg4::kR16F ? VK_FORMAT_R16_SFLOAT
+                                                                                                     : VK_FORMAT_R8G8B8A8_UNORM;
+        c.pictures.push_back({p.w, p.h, f, p.kept});
+    }
+    static_assert((int)lsfg4::kNone == (int)kNone && (int)lsfg4::kBefore == (int)kBefore && (int)lsfg4::kNow == (int)kNow &&
+                  (int)lsfg4::kMade == (int)kMade);
+    for (const lsfg4::Step& d4 : d.steps) {
+        Step& t = c.steps.emplace_back();
+        t.shader = d4.shader;
+        t.program = kShaders4;
+        for (size_t i = 0; i < kShaders4; i++)
+            if (lsfg4::kShapes[i].id == d4.shader) t.program = i;
+        t.constants = d4.constants == 2 ? Blk::Middle : Blk::Plain;   // (1: the new frame's, at time 0; 2: the made frame's)
+        if (t.program < kShaders4)
+            for (int i = 0; i < 2; i++) t.sampler[i] = samplers4[t.program][i] == 0 ? kSampBlack : kSampEdge;
+        for (const lsfg4::Read& r : d4.in) t.in.push_back({r.picture, r.age});
+        t.out = d4.out;
+        t.groups[0] = d4.groups[0], t.groups[1] = d4.groups[1];
+        t.features = d4.features;
+    }
+    return true;
+}
+
+/// What a step's shader binds: 3.1's table or LSFG 4's; false: not one of them
+bool shape_of(const Chain& c, const Step& s, Shape& out) {
+    if (!c.four) {
+        if (s.program >= kShaders) return false;
+        out = kShapes[s.program];
+        return true;
+    }
+    if (s.program >= kShaders4) return false;
+    const lsfg4::Shape& f = lsfg4::kShapes[s.program];
+    out = Shape{f.id, f.constants, f.samplers, f.reads, f.writes, kBoth};
+    return true;
+}
+
 /// Each step as early as what it reads allows, and the pictures over as few images as that order lets them share.
 /// False: the table above and the shaders' shapes disagree (a mistake here, told before anything is recorded)
 bool schedule(Chain& c) {
+    int features_until = -1;   // (LSG6, LSFG 4: the steps that make a frame after all those that read the new one)
     for (Step& s : c.steps) {
-        if (s.program >= kShaders) return false;
-        const Shape& want = kShapes[s.program];
+        Shape want{};
+        if (!shape_of(c, s, want)) return false;
         if (s.in.size() != want.reads || s.out.size() != want.writes || (s.constants != Blk::Plain && !want.constants)) return false;
         // (the steps are written in an order they could run in: a step's inputs have their group by now)
         for (const Read& r : s.in)
             if (r.picture >= 0 && r.age == 0) s.group = std::max(s.group, c.pictures[r.picture].from + 1);
+        if (c.four) {
+            if (s.features) features_until = std::max(features_until, s.group);
+            else s.group = std::max(s.group, features_until + 1);
+        }
         for (int p : s.out)
             if (p >= 0) c.pictures[p].from = c.pictures[p].until = s.group;
     }
@@ -603,7 +746,7 @@ bool schedule(Chain& c) {
         Picture& p = c.pictures[at];
         if (p.kept) {
             p.slot = add(p, INT32_MAX);
-            for (int age = 1; age < kAges; age++) add(p, INT32_MAX);
+            for (int age = 1; age < c.ages; age++) add(p, INT32_MAX);
             continue;
         }
         p.slot = -1;
@@ -655,9 +798,14 @@ void drop_chain() {
 
 /// How much of the picture's size the motion is looked for at: all of it to 1200 lines, three quarters above (1440p then
 /// costs about what 1080p does). RX_VK_LOSSLESS_FLOW=0.25 .. 1
-float flow_scale(uint32_t height) {
+/// (LSG6) LSFG 4 (`four`): three quarters to 1200 lines, half above. On the lab's eight scenes with a known middle frame it
+/// is as close at 0.75 as at 1 (50.1 against 50.2, their percents of pixels off summed; 52.5 at 0.5), and at 1080p it then
+/// costs what 3.1 does at 1 (2.2 G shader instructions against 3.1's 3.1 G, its texture reads 7 % more) where at 1 it is a
+/// third more; its images 30 to 40 MB, 3.1's 50
+float flow_scale(uint32_t height, bool four) {
     static const float asked = getenv("RX_VK_LOSSLESS_FLOW") ? (float)atof(getenv("RX_VK_LOSSLESS_FLOW")) : 0.0f;
     if (asked > 0.0f) return std::clamp(asked, 0.25f, 1.0f);
+    if (four) return height > 1200 ? 0.5f : 0.75f;
     return height > 1200 ? 0.75f : 1.0f;
 }
 
@@ -666,8 +814,18 @@ bool ready_at(uint32_t w, uint32_t h, bool room) {
     static uint32_t failed_w = 0, failed_h = 0;   // (not asked again each frame)
     if (!room || (failed_w == w && failed_h == h)) return false;
     drop_chain();
-    const float scale = flow_scale(h);
-    describe(chain, w, h, scale);
+    const bool four = version_loaded.load(std::memory_order_relaxed) == 4;   // (LSG6)
+    const float scale = flow_scale(h, four);
+    if (four) {
+        if (!describe4(chain, w, h, scale)) {
+            logf("vk: lossless: %ux%u is too small for LSFG 4: AMD FSR 3.1 makes the frames", w, h);
+            failed_w = w, failed_h = h;
+            chain = Chain{};
+            return false;
+        }
+    } else {
+        describe(chain, w, h, scale);
+    }
     if (!schedule(chain)) {
         logf("vk: lossless: the chain's table is inconsistent (a mistake in vk_lossless.cpp): not used");
         failed_w = w, failed_h = h;
@@ -697,8 +855,9 @@ bool ready_at(uint32_t w, uint32_t h, bool room) {
         return false;
     }
     chain.width = w, chain.height = h, chain.scale = scale;
-    logf("vk: lossless: %ux%u, motion looked for at %.2f: %zu steps in %d groups, %zu pictures in %zu images (%.1f MB)", w, h, scale,
-         chain.steps.size(), chain.steps.back().group + 1, chain.pictures.size(), chain.images.size(), bytes / 1048576.0);
+    logf("vk: lossless: %s%ux%u, motion looked for at %.2f: %zu steps in %d groups, %zu pictures in %zu images (%.1f MB)",
+         chain.four ? "LSFG 4, " : "", w, h, scale, chain.steps.size(), chain.steps.back().group + 1, chain.pictures.size(),
+         chain.images.size(), bytes / 1048576.0);
     return true;
 }
 
@@ -748,6 +907,13 @@ struct Constants {   // (the shaders' own layout)
     uint32_t unused[3] = {};
 };
 static_assert(sizeof(Constants) == 48);
+struct Constants4 {   // (LSG6: LSFG 4's: where the frame is in the picture given, its colours' kind, the flow's scale, the time)
+    uint32_t offset[2] = {};
+    uint32_t colour_kind = 0, hdr = 0;
+    float inverse_scale = 1.0f, time = 0.0f;
+    uint32_t unused[2] = {};
+};
+static_assert(sizeof(Constants4) == 32);
 
 /// The steps of the chain that read the new frame (features), or the rest, up to the made frame
 void record(VkCommandBuffer cmd, const Inputs& in, bool features, const VkDescriptorBufferInfo* blocks) {
@@ -759,7 +925,8 @@ void record(VkCommandBuffer cmd, const Inputs& in, bool features, const VkDescri
         const Picture& q = chain.pictures[p];
         if (!q.kept) return chain.images[q.slot].view;
         age = std::min(age, chain.known - 1);   // (right after a cut: the oldest frame there is, for the older ones)
-        return chain.images[q.slot + (int)((chain.frame + kAges - (uint64_t)age) % kAges)].view;
+        const uint64_t ages = (uint64_t)chain.ages;
+        return chain.images[q.slot + (int)((chain.frame + ages - (uint64_t)age) % ages)].view;
     };
     int group = -1;
     uint16_t bound = 0;
@@ -769,8 +936,9 @@ void record(VkCommandBuffer cmd, const Inputs& in, bool features, const VkDescri
             if (group >= 0) barrier(cmd, kCompute, VK_ACCESS_2_SHADER_WRITE_BIT, kCompute, kReadWrite);
             group = s.group;
         }
-        const Shape& shape = kShapes[s.program];
-        const Program& program = programs[s.program];
+        Shape shape{};
+        shape_of(chain, s, shape);   // (schedule checked it)
+        const Program& program = chain.four ? programs4[s.program] : programs[s.program];
         VkDescriptorImageInfo info[kMostBindings];
         VkWriteDescriptorSet write[kMostBindings];
         uint32_t n = 0;
@@ -1034,6 +1202,37 @@ void idle() {
     }
 }
 
+uint64_t more_room(uint32_t w, uint32_t h) {
+    if (load_state.load(std::memory_order_acquire) != (int)Load::Ready || version_loaded.load(std::memory_order_relaxed) != 4 || !w || !h)
+        return 0;
+    static uint32_t at_w = 0, at_h = 0;
+    static uint64_t more = 0;
+    if (at_w != w || at_h != h) {
+        // (an image's memory as the console gives it is more than its pixels': 3.1's 197 images, 35 MB of pixels, take 49.7.
+        // Each counted here at whichever is more of its pixels to a whole 64 KB and its pixels in whole 64 KB tiles)
+        const auto bytes = [](const Chain& c) {
+            int64_t sum = 0;
+            for (const Image& i : c.images) {
+                const int64_t each = i.format == VK_FORMAT_R8_UNORM ? 1 : i.format == VK_FORMAT_R16_SFLOAT ? 2
+                                     : i.format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
+                const int64_t raw = (int64_t)i.w * i.h * each, block = raw >= 65536 ? 65536 : raw >= 4096 ? 4096 : 256;
+                int64_t bw = 1;
+                while (bw * bw < block / each) bw <<= 1;
+                const int64_t bh = block / each / bw;
+                const int64_t tiled = ((int64_t)i.w + bw - 1) / bw * bw * (((int64_t)i.h + bh - 1) / bh * bh) * each;
+                sum += std::max((raw + 65535) / 65536 * 65536, tiled);
+            }
+            return sum;
+        };
+        Chain three, four;
+        describe(three, w, h, flow_scale(h, false));
+        const bool ok = describe4(four, w, h, flow_scale(h, true)) && schedule(three) && schedule(four);
+        more = ok ? (uint64_t)std::max<int64_t>(0, bytes(four) - bytes(three)) : 0;
+        at_w = w, at_h = h;
+    }
+    return more;
+}
+
 Result generate(VkCommandBuffer cmd, const Inputs& in) {
     if (load_state.load(std::memory_order_acquire) != (int)Load::Ready) return Result::Unavailable;
     if (!in.before || !in.now || !in.made || !in.width || !in.height) return Result::Unavailable;
@@ -1044,6 +1243,14 @@ Result generate(VkCommandBuffer cmd, const Inputs& in) {
     if (!up.binding) return Result::Unavailable;   // (the history then starts again: the next frame's number is not the next)
     VkDescriptorBufferInfo blocks[(int)Blk::Count];
     for (int i = 0; i < (int)Blk::Count; i++) {
+        if (chain.four) {   // (LSG6: LSFG 4's own layout, 32 bytes)
+            Constants4 c;
+            c.inverse_scale = 1.0f / chain.scale;
+            c.time = (Blk)i == Blk::Plain ? 0.0f : 0.5f;
+            std::memcpy(up.mapped + stride * i, &c, sizeof c);
+            blocks[i] = {up.binding.buffer, up.binding.offset + stride * i, sizeof c};
+            continue;
+        }
         Constants c;
         c.inverse_scale = 1.0f / chain.scale;
         c.time = (Blk)i == Blk::Plain ? 0.0f : 0.5f;
@@ -1056,7 +1263,7 @@ Result generate(VkCommandBuffer cmd, const Inputs& in) {
     if (in.reset || in.sequence != chain.sequence + 1) chain.known = 0;
     chain.sequence = in.sequence;
     chain.frame++;
-    chain.known = std::min(chain.known + 1, kAges);
+    chain.known = std::min(chain.known + 1, chain.ages);
     first_use(cmd);
     barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, kCompute, kReadWrite);
     {
@@ -1085,8 +1292,8 @@ Result generate(VkCommandBuffer cmd, const Inputs& in) {
         logf("vk: lossless: the camera swings round (%.2f of the picture between two frames): such frames are made by the game's own motion alone (LSG5)",
              swing_of(in));
     if (make && chain.made == 1)
-        logf("vk: lossless: makes the frame between each two of the game's (%ux%u, %s)", in.width, in.height,
-             guided ? "the still world and the figures held to the game's own motion (LSG3, LSG4)" : "from the pictures alone");
+        logf("vk: lossless: makes the frame between each two of the game's (%s, %ux%u, %s)", chain.four ? "LSFG 4" : "LSFG 3.1",
+             in.width, in.height, guided ? "the still world and the figures held to the game's own motion (LSG3, LSG4)" : "from the pictures alone");
     return make ? Result::Made : Result::Held;
 }
 

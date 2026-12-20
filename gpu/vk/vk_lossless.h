@@ -13,6 +13,11 @@
 // Credit: which shader reads and writes what (the table in vk_lossless.cpp) was worked out by lsfg-vk (PancakeTAS) and came
 // here by the Eden emulator and PS5SX2, whose ported files an earlier version of this project carried. This code is written
 // anew for this renderer; that knowledge is theirs. GPL-3.0-or-later.
+//
+// (2026-12-20, LSG6) Lossless Scaling 3.3's Lossless.dll carries its shaders as Direct3D bytecode only: they are made SPIR-V
+// here at load (dxbc_spirv.h), and it brings a new frame generation, LSFG 4 (lsfg4_chain.h: its chain, worked out for this
+// renderer from what the DLL runs). RX_VK_LOSSLESS_VERSION=auto (unset: LSFG 4 where the DLL has it, else 3.1), 3 or 4.
+// A DLL of 3.2 and before (3.1's SPIR-V) runs as before. Still nothing of the DLL is in this project.
 #pragma once
 
 #include <cstdint>
@@ -48,5 +53,8 @@ Result generate(VkCommandBuffer cmd, const Inputs& in);
 void idle();
 /// For the menu: why it does not make the frames, or null when it can
 const char* problem();
+/// (2026-12-20, LSG6) The memory its images take at w x h over what Lossless Scaling 3.1's chain takes, for the room asked for
+/// before they are made: 0 while 3.1's chain is the one loaded (as before), LSFG 4's extra otherwise (3 MB at 1080p)
+uint64_t more_room(uint32_t w, uint32_t h);
 
 } // namespace mkwvk::lossless

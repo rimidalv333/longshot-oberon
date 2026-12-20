@@ -6,7 +6,7 @@
 # With no game file named, the .nup beside build.sh is used (put your oot.nup in this folder and run ./build.sh).
 #
 # Everything the build needs comes in deps/ (the release zip): clang/lld 18, Python with its packages, the PS5 payload
-# SDK, RADV (PS5_Mesa) and PS5_Vulkan's link tools, FFmpeg, zstd, the Vulkan headers and PS5_MihawkGen. Nothing is
+# SDK, RADV (PS5_Mesa) and PS5_Vulkan's link tools, FFmpeg, zstd, the Vulkan headers. Nothing is
 # downloaded and nothing needs installing. The only input is your game file: T2NhcmluYSBvZiBUaW1lIE5TMg==
 # (NS2) 1.1.1 as a .nup. Its title and update, the hashes the .nup holds for each file the build reads, and the
 # game's program (EXEFS_SHA256 below) are checked before anything is built.
@@ -26,7 +26,7 @@ ncores() { if command -v nproc > /dev/null 2>&1; then nproc; else sysctl -n hw.n
 export LC_ALL=C
 
 TITLE_ID=PPSA93339
-VERSION=4.0.0
+VERSION=4.0.1
 # (the game's program as the build lifts it, decompressed: the same from any good dump of 1.1.1)
 EXEFS_SHA256="2591fb99008d0814f8056c3f36b36790048ed857ff0ae2bb3a4c1e37b960a4de  main
 94c154d83cbaca00d092958cc2b3a0494d7308fe49de8cb33ece7e9e67303ea7  main.npdm
@@ -120,7 +120,7 @@ else
     export PATH="$deps/llvm/bin:$deps/python/bin:$PATH"
     export PS5_CLANG="$deps/llvm/bin/clang" LLVM_CONFIG="$deps/llvm/bin/llvm-config"
 fi
-export PS5_PAYLOAD_SDK="$deps/ps5-payload-sdk" PS5_VULKAN="$deps/PS5_Vulkan" PS5_MIHAWKGEN="$deps/PS5_MihawkGen"
+export PS5_PAYLOAD_SDK="$deps/ps5-payload-sdk" PS5_VULKAN="$deps/PS5_Vulkan"
 # (macOS) PS5_Vulkan's ps5-native-tool in the release zip is a Linux binary: build a Mach-O copy from the bundled
 # sources into work/tools/ps5-native-tool automatically when needed, unless PS5_NATIVE_TOOL or the bundled one is Mach-O
 if [[ -n $is_macos ]]; then

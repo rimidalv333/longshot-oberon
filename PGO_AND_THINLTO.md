@@ -11,7 +11,7 @@ with **profile-guided optimisation** (PGO) from a profile recorded **on the cons
 | Profile + ThinLTO | 10.1 µs (2,500–2,999 draws: 26.7 → 28.7 fps) |
 
 **How it's used.** `ps5/build.py` reads two switches (`build.sh` sets both):
-- `PS5_VK_PGO=<file.profdata>`: the renderer's own files (not Eden's recompiler, sirit, Dear ImGui or MihawkGen) are
+- `PS5_VK_PGO=<file.profdata>`: the renderer's own files (not Eden's recompiler, sirit or Dear ImGui) are
   compiled with `-fprofile-instr-use`, so clang knows which branches and calls are hot. An out-of-date profile is fine:
   functions that changed since it was recorded are simply optimised without it.
 - `PS5_VK_LTO=thin`: the same files are compiled to LLVM bitcode and optimised together at the link. Small calls across

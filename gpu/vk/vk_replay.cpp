@@ -1519,7 +1519,7 @@ void occ_take(NvnState& s, DrawArgs& da, bool dry) {
 //   - the head's recording slot (its stream holds the tail's constants) is reused only once the tail is done (begin_recording);
 //   - the pacing thread waits for a set's tail on the CPU before its copies to the screen, and each copy waits for it on the GPU
 //     too (present_image), so the graphics queue never waits for the compute one.
-// Not with the measuring mode's held-back frame, the scene inputs shared with the temporal chain, LSFG, PS5_MihawkGen or DLSS-G: those
+// Not with the measuring mode's held-back frame, the scene inputs shared with the temporal chain, LSFG or DLSS-G: those
 // frames stay on the graphics queue. A failed submit turns it off for the run. The images frame generation shares are CONCURRENT
 // (fg_async_share). The tail's GPU time is measured with two timestamps a tail, logged every 600 tails ----
 bool fg_async_env() {

@@ -1,5 +1,5 @@
-# Longshot Oberon 3.3.0: longshot_env.txt. One NAME=value per line, # for comments. Copy this file into the title folder on
-# the console as longshot_env.txt (replace the old one). Every line here is set the way it was tested for 3.3.0: the ones
+# Longshot Oberon 4.0.1: longshot_env.txt. One NAME=value per line, # for comments. Copy this file into the title folder on
+# the console as longshot_env.txt (replace the old one). Every line here is set the way it was tested for 4.0.1: the ones
 # you can change to taste are marked "yours", the rest are tested values (some of them differ from the code's own default,
 # so keep them in the file even if they look like defaults).
 
@@ -30,6 +30,9 @@ RX_VK_FG_ASYNC=1
 # fades (area transitions, skipped cutscenes) made as one model of the whole picture: no fragments, not stepping at 30.
 # 1 is also the built-in value; 0 only for testing
 RX_VK_FG_FADEFIT=1
+# Lossless Scaling's frame generation (Frame generation by: Lossless Scaling; LOSSLESS.MD). A Lossless.dll of Lossless Scaling
+# 3.3 runs its LSFG 4, an older one (3.2.2 and before) 3.1. yours: remove the # and set 3 for 3.1 with the 3.3 DLL
+#RX_VK_LOSSLESS_VERSION=auto
 
 # ---- saves ----
 # yours (opt-in): each PS5 user gets saves of their own (user/save/<their folder>), every guest account shares one; the
