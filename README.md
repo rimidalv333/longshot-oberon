@@ -48,7 +48,7 @@ RDNA2-class GPU driven through RADV, Mesa's Vulkan driver, built for the console
 The game's ARM64 code is translated to C ahead of time and compiled for the console's Zen 2 CPU. The game's NVN graphics
 calls are recorded and replayed through Vulkan, and its shaders are translated to SPIR-V. Nothing is emulated at run time.
 
-**The builder.** This repository holds no game files. Its release zip (`longshot-oberon-4.0.1.zip`) carries the source
+**The builder.** This repository holds no game files. Its release zip (`longshot-oberon-4.0.2.zip`) carries the source
 and every tool the build needs, prebuilt for Linux and for Windows: the compiler, Python, the PS5 payload SDK, the graphics
 driver, FFmpeg and the rest. Put your own game file in the unzipped `longshot_oberon` folder and run the builder for your
 system, `bash build.sh` on Linux or WSL, or double-click `build.cmd` on Windows. Both make the same `eboot.bin` from the
@@ -83,6 +83,8 @@ What was taken from Longshot, release by release and PR by PR, is in the [Credit
 ## Status and performance
 
 > [!NOTE]
+> **4.0.2: No more jelly up close or in crawl holes with Lossless, and less input delay with frame generation.** Close to Link's head and in crawl spaces, Lossless frames no longer break into shards and wobble, and frame generation's frames reach the screen about 30 ms sooner. Updating keeps your whole shader cache.
+>
 > **4.0.1: Lossless Scaling 3.3 (LSFG 4) supported, a debug menu fix.** The `Lossless.dll` of Lossless Scaling 3.3 now works: its new LSFG 4 runs, and LSFG 3.1 still runs from the DLL of 3.2.2 and earlier. The Debug tab's inventory editor shows a change the moment you make it, and an amount moves by as many as you pressed. Updating keeps your whole shader cache.
 >
 > **4.0.0: Lossless Scaling frame generation, a smoother locked 30, and memory that no longer fills up over long sessions.**
@@ -261,15 +263,15 @@ Without the file, AMD FSR 3.1 makes the frames as before. Everything that was ma
 
 ### Build the title
 
-1. Download the release zip (`longshot-oberon-4.0.1.zip`) from the [Releases](../../releases) page. On plain Windows,
+1. Download the release zip (`longshot-oberon-4.0.2.zip`) from the [Releases](../../releases) page. On plain Windows,
    skip to [Build on Windows](#build-on-windows-no-wsl).
 2. Unzip it **inside Linux or WSL** (your Linux home folder, not a Windows drive: it builds several times faster there).
    On WSL, open *Ubuntu* and run:
    ```bash
    cd ~
-   cp /mnt/c/Users/<you>/Downloads/longshot-oberon-4.0.1.zip .
+   cp /mnt/c/Users/<you>/Downloads/longshot-oberon-4.0.2.zip .
    sudo apt install -y unzip    # if unzip is missing
-   unzip longshot-oberon-4.0.1.zip
+   unzip longshot-oberon-4.0.2.zip
    cd longshot_oberon
    ```
 3. Build, giving it your game file (a Windows path is under `/mnt/<drive>/`):
@@ -309,7 +311,7 @@ The PS5 payload SDK, PS5_Vulkan, FFmpeg and zstd still come from the zip. Allow 
 
 ```bash
 brew install llvm lld coreutils python@3.12
-unzip longshot-oberon-4.0.1.zip
+unzip longshot-oberon-4.0.2.zip
 cd longshot_oberon
 "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt      # capstone, unicorn, numpy, zstandard, lz4, and the prompt tools
@@ -613,6 +615,12 @@ Built for this port, for the base PS5. Each has a switch to turn it off. They ar
   flickered at 30 Hz while the box was up. Fades that move (a skipped cutscene, an area's fade) keep it.
 - **FSR 3.1 without its jitter** (3.3.0, `RX_VK_FSR_JITTER=0` in the shipped `longshot_env.txt`). See [Known issues](#status-and-performance).
 
+- **Lossless close-up and crawl hole fix** (4.0.2, `JL1`, `RX_VK_LOSSLESS_TRUST=0` turns it off, Longshot Oberon in-house): the
+  game fades out what comes close to the camera but keeps it in its depth and motion; the guide now checks that motion against
+  the pictures before using it. See [LOSSLESS.MD](LOSSLESS.MD#ghosting-and-judder).
+- **Less input delay with frame generation** (4.0.2, `QL1`, `RX_VK_ANTILAG_QUEUE` and `HOS_VI_SCREEN_RATE=0`, Longshot Oberon
+  in-house): the 30 and 60 caps follow the screen's 59.94 Hz, and the swapchain no longer holds frames waiting to be shown.
+- **A count draw of zero draws nothing** (4.0.2, `UP4244`, from upstream #4244, `RX_VK_COUNT_ZERO=0` turns it off).
 - **Lossless Scaling 3.3 and its LSFG 4** (4.0.1, `LSG6`, `RX_VK_LOSSLESS_VERSION=3` keeps 3.1 with the new DLL, Longshot Oberon
   in-house): the new DLL carries its shaders only as Direct3D bytecode, so the title translates them on the console. See
   [LOSSLESS.MD](LOSSLESS.MD#lsfg-4-lossless-scaling-33).
@@ -770,6 +778,8 @@ Each change was TESTED AND FIXED on its own, with a backup and an off switch, an
 | Rain fading under FSR (3.3.0) | The graveyard's rain gone while the camera held still | Thin streaks gave a reactive mask of only 0.02–0.04 | A boost for thin streaks (`REACTIVE5`) |
 | Temple of Time text box flicker (3.3.0) | Light shafts and walls switching brightness every other frame | Frame generation's fade model applied to the box's uneven spotlight | Only fades that move use it (`FL3`) |
 | Sacred Realm water and platform flicker (3.3.0) | A glow layer gone every 3, 3, 4 frames | FSR 3.1's 10-step jitter: effect layers without the scene's jitter dropped in 3 of its steps | `RX_VK_FSR_JITTER=0`. Ruled out first: frame generation, the reactive mask, occlusion queries, the reflection cube, late light records, 30 vs 60 fps |
+| Lossless jelly up close and in crawl holes (4.0.2) | Shards and wobble on the walls near the camera, also near Link's head | The game fades what is close to the camera out of the picture but not out of its depth and motion, and the guide moved the visible stone by them | The guide checks the game's motion against both pictures first (`JL1`) |
+| Input delay with frame generation (4.0.2) | Frame generation felt late | The 30 cap ran a thousandth faster than the 59.94 Hz screen: the swapchain stayed full, each frame 2–3 refreshes behind | Caps at the screen's rate, presents wait for room (`QL1`) |
 | Inventory editor not updating (4.0.1) | Unlock, relock and amounts shown only after closing and reopening the menu; an amount moved by one whatever the presses | Every edit went into one slot the game takes once a frame | Edits queued and the card updated at once (`INV2`) |
 | Frozen Zora's Domain at 16 fps (4.0.0, #47) | GPU at 42–47 ms a frame, 290–510 passes | The snow's draws each read the target they write, and each got a pass of its own | Such runs kept in one pass (`FBRUN1`), the mesh fallback in batches: about 30 fps, GPU about 14 ms |
 | Icicles flickering in the Ice Cavern (4.0.0, #47) | The icicles dark every other frame, also without frame generation | A cached uniform bank marked as checked although only its first part was: the icicles read another draw's light data | The cache remembers how much was compared (`BANKCACHE1`). Ruled out first: the light tables, culling, late readbacks, occlusion queries, barriers |
@@ -791,7 +801,7 @@ The [release zip](#build-the-title) is this repository plus `deps/`. The build s
 git clone https://github.com/rimidalv333/longshot-oberon.git
 cd longshot-oberon
 # take deps/ from the release zip of the same version (it holds the Linux and the Windows tools):
-unzip -q ../longshot-oberon-4.0.1.zip 'longshot_oberon/deps/*' -d /tmp/lo && mv /tmp/lo/longshot_oberon/deps .
+unzip -q ../longshot-oberon-4.0.2.zip 'longshot_oberon/deps/*' -d /tmp/lo && mv /tmp/lo/longshot_oberon/deps .
 bash build.sh /path/to/oot.nup    # or, on Windows, build.cmd
 ```
 

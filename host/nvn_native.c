@@ -1705,12 +1705,14 @@ NV(nvnCommandBufferGetCommandMemoryFree) { const nvn_cmd *o = CB(P(0)); RET(o->g
    segment keeps room for a copy's prefix at its start (rec_begin), so a recording handed off is laid out as flatten's
    copy is: prefix, then the commands, and freed the same way (its pool class in the prefix). Under half full it is
    copied as before: copies live until their control memory is added again (~40,000 to 80,000 at once), and a segment is
-   at least 64 KB. HOS_NVN_REC_HANDOFF=0: every recording copied, as before, byte for byte */
+   at least 64 KB. HOS_NVN_REC_HANDOFF=0: every recording copied, as before, byte for byte. (2026-12-21, UP4279: upstream #4279)
+   HOS_NVN_REC_HANDOFF=2: handed off from a quarter full, not half: the game's main command buffer keeps the block of its largest
+   recording (4 MB or more) and its one big recording a frame (~1.4 MB) was always copied; a handle then holds up to 4x its bytes */
 static int rec_handoff_on(void) {
     static int v = -1;
     if (v < 0) {   /* (2026-11-26, Longshot #1780 ported: off unless set, until a console run) */
         const char *e = getenv("HOS_NVN_REC_HANDOFF");
-        v = e && *e && *e != '0';
+        v = e && *e && *e != '0' ? (*e == '2' ? 2 : 1) : 0;
     }
     return v;
 }
@@ -1765,7 +1767,7 @@ static uint8_t *rec_end(cmd_rec *r) {
     }
     const size_t n = r->seg ? (size_t)(r->cur - r->seg) - off : 0;
     const size_t cap = r->seg ? (size_t)(r->end - r->seg) : 0;
-    if (!off || (REC_PREFIX + n) * 2 < cap) return flatten(r->seg + off, n);
+    if (!off || (REC_PREFIX + n) * (rec_handoff_on() == 2 ? 4 : 2) < cap) return flatten(r->seg + off, n);
     unsigned got;
     uint8_t *fresh = (uint8_t *)pool_get(cap, &got, "native NVN: recording buffer");
     copy_prefix *pre = (copy_prefix *)r->seg;

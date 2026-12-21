@@ -1,5 +1,5 @@
-# Longshot Oberon 4.0.1: longshot_env.txt. One NAME=value per line, # for comments. Copy this file into the title folder on
-# the console as longshot_env.txt (replace the old one). Every line here is set the way it was tested for 4.0.1: the ones
+# Longshot Oberon 4.0.2: longshot_env.txt. One NAME=value per line, # for comments. Copy this file into the title folder on
+# the console as longshot_env.txt (replace the old one). Every line here is set the way it was tested for 4.0.2: the ones
 # you can change to taste are marked "yours", the rest are tested values (some of them differ from the code's own default,
 # so keep them in the file even if they look like defaults).
 

@@ -1268,6 +1268,10 @@ void fgdump_record(VkCommandBuffer cmd, int prev, int cur, const OutSet& set, fl
 // RX_VK_FG_DUMP=1 + RX_VK_FG_DUMP_PAD=1 (press L1+R1+R3 to dump the next RX_VK_FG_DUMP_BURST [default 24] made frames,
 // or without _PAD every RX_VK_FG_DUMP_EVERY frames). Writes prev, cur, made, scene_prev, scene_cur, hud_layer, hb_cells,
 // hb_tab, and fpar to /data/hookshot/fgdump/NNN.bin + .json. Zero cost when RX_VK_FG_DUMP is unset/0.
+// (2026-12-21, LSD1) With the made frame Lossless Scaling's: the guide's inputs too (the scene's depth and motion at render size,
+// the camera's reprojection and jitter), so a dump replays the guide (fg_guide.comp) away from the console. Set at the call
+const fsr3_inputs::Frame* fgd_guide_in = nullptr;
+bool fgd_guide_lossless = false;
 void fgdump_fsr3_record(VkCommandBuffer cmd, int prev, int cur, const OutSet& set, uint32_t uw, uint32_t uh, bool fl) {
     static const bool want = getenv("RX_VK_FG_DUMP") && atoi(getenv("RX_VK_FG_DUMP")) != 0;
     if (!want || fgd.failed || fgd.pending) return;
@@ -1303,7 +1307,8 @@ void fgdump_fsr3_record(VkCommandBuffer cmd, int prev, int cur, const OutSet& se
     fgd.last = fgd.frames;
     const uint64_t frame = (uint64_t)uw * uh * 4;
     const uint64_t need = 6 * (frame + 256) +
-                          (hud.hb_tab.image ? (uint64_t)hud.hb_w * hud.hb_h / 16 + 8192 * 4 * 4 + 1024 : 0) + 4096;
+                          (hud.hb_tab.image ? (uint64_t)hud.hb_w * hud.hb_h / 16 + 8192 * 4 * 4 + 1024 : 0) + 4096 +
+                          (fgd_guide_in ? 2 * ((uint64_t)fgd_guide_in->width * fgd_guide_in->height * 4 + 256) : 0);   // (LSD1)
     if (!fgd.buf || fgd.size < need) {
         if (fgd.buf) vmaDestroyBuffer(vma, fgd.buf, fgd.alloc), fgd.buf = VK_NULL_HANDLE;
         if (!create_buffer_cached(need, VK_BUFFER_USAGE_TRANSFER_DST_BIT, fgd.buf, fgd.alloc, &fgd.map, true)) {
@@ -1329,10 +1334,24 @@ void fgdump_fsr3_record(VkCommandBuffer cmd, int prev, int cur, const OutSet& se
         }
     }
     if (fl && fadefit.par.image) fgdump_part(cmd, "fpar", fadefit.par, 16, 1, 4, "r32ui", off);
+    const fsr3_inputs::Frame* gi = fgd_guide_in;   // (LSD1)
+    if (gi && gi->depth_image && gi->motion_image && gi->width && gi->height) {
+        fgdump_part(cmd, "depth", gi->depth_image, gi->width, gi->height, 4, "r32f", off);
+        fgdump_part(cmd, "motion", gi->motion_image, gi->width, gi->height, 4, "rg16f", off);
+    } else {
+        gi = nullptr;
+    }
     full_barrier(cmd);
-    snprintf(fgd.meta, sizeof fgd.meta,
+    int mn = snprintf(fgd.meta, sizeof fgd.meta,
              "\"w\":%u,\"h\":%u,\"t\":0.5000,\"fsr3\":1,\"hudless\":%d,\"fl\":%d,\"seq\":%llu",
              uw, uh, fgsrc.hudless ? 1 : 0, fl ? 1 : 0, (unsigned long long)fgd.frames);
+    if (gi && mn > 0 && mn < (int)sizeof fgd.meta) {   // (LSD1: the guide's push constants)
+        mn += snprintf(fgd.meta + mn, sizeof fgd.meta - mn, ",\"lossless\":%d,\"rw\":%u,\"rh\":%u,\"has_reproject\":%d,\"jitter\":[%.9g,%.9g],\"reproject\":[",
+                       fgd_guide_lossless ? 1 : 0, gi->width, gi->height, gi->has_reproject ? 1 : 0, gi->clip_jitter[0], gi->clip_jitter[1]);
+        for (int k = 0; k < 16 && mn > 0 && mn < (int)sizeof fgd.meta; k++)
+            mn += snprintf(fgd.meta + mn, sizeof fgd.meta - mn, "%.9g%s", gi->reproject[k], k < 15 ? "," : "]");
+    }
+    if (mn > 0 && mn < (int)sizeof fgd.meta - 2) fgd.meta[mn] = '\n', fgd.meta[mn + 1] = 0;
     fgd.pending = true;
 }
 
@@ -2047,7 +2066,7 @@ void display_main() {
     }
 #endif
     int64_t interval = 16666667, last_at = 0;
-    struct { int on_time, late, skipped; int64_t since; int64_t hold_sum, hold_max; int hold_n; int64_t gpu_sum; int gpu_n; } stat{};
+    struct { int on_time, late, skipped; int64_t since; int64_t hold_sum, hold_max; int hold_n; int64_t gpu_sum; int gpu_n; int64_t slack_sum; int slack_n; } stat{};
     int64_t next_show = 0, shown_at = 0;
     // (2026-11-28, LL1) RX_VK_FG_LOWLAT=1: the even line is pulled toward the moment each set's GPU work is done, so the made
     // frame is shown as soon as it can be and the game's frame its step later. The line otherwise kept whatever phase it
@@ -2114,6 +2133,9 @@ void display_main() {
                          pq.sum[k] / 1e6 / pq.n[k]);
             memset(pq.hist, 0, sizeof pq.hist), memset(pq.sum, 0, sizeof pq.sum), memset(pq.n, 0, sizeof pq.n);
             memset(hist, 0, sizeof hist);
+            if (present_queue_limit() >= 0 && stat.slack_n)   // (QL1: what starting the game's frames later could still take off)
+                logf("vk: frame interpolation: the made frames went out %.1f ms after their set's GPU work was done, on average (QL1)",
+                     stat.slack_sum / 1e6 / stat.slack_n);
             stat = {0, 0, 0, j.at};
         }
         // (longshot) The pacer. The game hands over frames 12 to 28 ms apart around a mean of 19, and shown as they came that
@@ -2271,7 +2293,9 @@ void display_main() {
             }
             while (now_ns() < due) SwitchToThread();
             poll_done();
+            present_wait_room();   // (QL1: until the swapchain's queue has room for it, vk_replay.cpp)
             const int64_t t = now_ns();
+            if (done_at && !timed && k == 0 && j.set->made > 0) stat.slack_sum += t - done_at, stat.slack_n++;
             if (ahead) {
                 if (!present_commit(pending[k])) {   // (not shown: the line goes on, and the overlay and the counts leave it out)
                     next_show = t + step;
@@ -2852,7 +2876,9 @@ int fsr3fi_frame(VkCommandBuffer cmd, OutSet& set, int prev, int cur, bool scene
                   {fg.frames[prev].view, fg.nearest}, {hud.scenes[prev].view, fg.nearest},
                   {fl ? fadefit.par.view : hud.hb_tab.view, VK_NULL_HANDLE}},
                  uw, uh, &pc, sizeof pc);
+            fgd_guide_in = &f, fgd_guide_lossless = frame_by_lossless;   // (LSD1)
             fgdump_fsr3_record(cmd, prev, cur, set, uw, uh, fl);   // (FD_FSR3: no-op unless RX_VK_FG_DUMP=1)
+            fgd_guide_in = nullptr;
             composited = true;
         }
     }

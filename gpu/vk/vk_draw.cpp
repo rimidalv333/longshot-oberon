@@ -11471,6 +11471,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             draw_lean_note_check("mesh_indirect_convert", !conv_ret && mesh_conv_buf == VK_NULL_HANDLE, true, 0,
                                  (uint64_t)(conv_ret || mesh_conv_buf != VK_NULL_HANDLE));
     }
+    // (2026-12-21, UP4244: upstream #4244) A count draw of maxDrawCount 0 draws nothing, of any primitive: Vulkan draws nothing at 0,
+    // but each path below drew std::max(d.max, 1) records whenever the GPU's count was above 0. A plain indirect draw's 0 is one
+    // record, the draw command as given, as before. RX_VK_COUNT_ZERO=0: as before
+    static const bool count_zero = !getenv("RX_VK_COUNT_ZERO") || atoi(getenv("RX_VK_COUNT_ZERO")) != 0;
+    if (count_zero && d.indirect && d.count_addr && d.max == 0) SKIP_HERE();
     VkPrimitiveTopology topo = kMeshDrawTopology;
     if (!d.mesh && !topology(d.prim, topo)) {
         static int logged[32];

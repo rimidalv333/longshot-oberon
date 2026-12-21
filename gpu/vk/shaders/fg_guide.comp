@@ -31,8 +31,13 @@ layout(push_constant, row_major) uniform P {
     int mode;         // (1: on; 2: on, and what it does shown: green the still world, blue a figure by its own motion, red left alone)
     int turn;         // (grow: 0 .. 3)
     int more;         // (LSG4: 1 on, 2 on and the frame before's depth is there)
+    int trust;        // (JL1: 1 the game's depth and motion held against the pictures themselves, not their tiles' means alone)
 } pc;
 const int kTile = 8;
+/// (JL1) Nearer than this (2.5 times the camera's near plane, reversed depth over 0.4), the game fades out what is there (Link's
+/// head as the camera comes to it, the walls of a hole he crawls through) and still writes it into its depth and motion: there
+/// the game's depth and motion are taken only where the pictures show them
+const float kFadeNear = 0.4;
 #define half_size ((pc.size + 1) / 2)
 #define tiles ((pc.size + kTile - 1) / kTile)
 
@@ -175,6 +180,33 @@ void find(vec2 u, out vec2 q, out vec2 m, out bool b, out bool a, out float edge
 }
 #endif
 
+#if PASS == 4 || PASS == 7
+/// (JL1) What the two frames show at a and b, a 4 pixel box each (grass that shimmers is the same grass), each against what the other
+/// shows around its place, 3 pixels away: whether one of them lies within the other's, its light as bright as the other's. Where
+/// the motion is the surface's, it does, also at the edge of something near; where it is something else's, a textured surface
+/// does not, and a plain one does not matter
+vec3 box4(sampler2D s, vec2 p) {
+    const vec2 o = 1.0 / vec2(pc.size);
+    return 0.25 * (textureLod(s, p + vec2(-o.x, -o.y), 0.0).rgb + textureLod(s, p + vec2(o.x, -o.y), 0.0).rgb +
+                   textureLod(s, p + vec2(-o.x, o.y), 0.0).rgb + textureLod(s, p + vec2(o.x, o.y), 0.0).rgb);
+}
+bool fits(vec2 at_a, vec2 at_b) {
+    const vec2 o = 3.0 / vec2(pc.size);
+    const vec3 ca = box4(scene_a, at_a), cb = box4(scene_b, at_b);
+    vec3 lo_a = ca, hi_a = ca, lo_b = cb, hi_b = cb;
+    for (int i = 0; i < 4; i++) {
+        const vec2 d = vec2(i == 0 ? 1.0 : i == 1 ? -1.0 : 0.0, i == 2 ? 1.0 : i == 3 ? -1.0 : 0.0) * o;
+        const vec3 va = box4(scene_a, at_a + d), vb = box4(scene_b, at_b + d);
+        lo_a = min(lo_a, va), hi_a = max(hi_a, va), lo_b = min(lo_b, vb), hi_b = max(hi_b, vb);
+    }
+    const float la = dot(ca, vec3(1.0 / 3.0)), lb = dot(cb, vec3(1.0 / 3.0));
+    const float k = clamp((lb + 0.02) / (la + 0.02), 0.67, 1.5);   // (a light that changed between the frames: the frame before's as bright)
+    const vec3 out_b = max(max(lo_a * k - cb, cb - hi_a * k), vec3(0.0)), out_a = max(max(lo_b - ca * k, ca * k - hi_b), vec3(0.0));
+    const float off = min(max(out_b.r, max(out_b.g, out_b.b)), max(out_a.r, max(out_a.g, out_a.b)));
+    return off <= 0.012 + 0.08 * max(la, lb);
+}
+#endif
+
 #if PASS == 6 || PASS == 7
 /// The still world from the frame before (at a) and the new one (at b); near a light the darker of the two: its glow lies elsewhere
 /// on each, and the weight pass puts it back where it belongs
@@ -293,7 +325,7 @@ void main() {
     const ivec2 t = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(t, tiles))) return;
     vec3 a = vec3(0.0), b = vec3(0.0);
-    float n = 0.0;
+    float n = 0.0, bad = 0.0, near = 0.0;
     for (int y = 0; y < 3; y++)
         for (int x = 0; x < 3; x++) {
             const vec2 u = (vec2(t * kTile) + (vec2(x, y) + 0.5) * (float(kTile) / 3.0)) / vec2(pc.size);
@@ -301,8 +333,10 @@ void main() {
             bool ok_b, ok_a;
             float edge;
             find(u, q, m, ok_b, ok_a, edge);
+            near = max(near, nearness(u));
             if (!ok_b || !ok_a) continue;
             a += textureLod(scene_a, q + m, 0.0).rgb, b += textureLod(scene_b, q, 0.0).rgb, n += 1.0;
+            if (pc.trust != 0 && !fits(q + m, q)) bad += 1.0;
         }
     float mark = 0.0;
     if (n > 2.5) {   // (the tile's mean: grass that shimmers is the same grass)
@@ -315,7 +349,13 @@ void main() {
         const bool laid_over = pc.more != 0 && max(off.x, off.y) > 0.25 && k > 0.75;
         if ((max(la, lb) < 0.6 || laid_over) && shade < 0.04) e = min(e, shade);
         mark = smoothstep(0.05, 0.11, e);
+        // (JL1: most of the tile's places not where the motion says, whatever its mean: the game's depth and motion are of something
+        // the pictures do not show. Near the camera the game fades out what would fill the screen, Link and the walls of a hole he
+        // crawls through, and still writes them into its depth and motion: moved by them, the stone behind broke into shards)
+        if (pc.trust != 0 && bad >= max(3.0, 0.5 * n)) mark = max(mark, 1.0);
     }
+    // (JL1: close to the camera, a tile the pictures do not bear out, or too little of it to tell, is Lossless Scaling's)
+    if (pc.trust != 0 && near > kFadeNear && (n < 2.5 || bad >= 2.0)) mark = 1.0;
     imageStore(marks, t, vec4(mark, texelFetch(ground, t, 0).yzw));
 }
 #elif PASS == 5   // ---- spread ----
@@ -425,16 +465,25 @@ void main() {
         for (int i = 0; i < 2; i++) v = own_at(u - 0.5 * v, v);
         const vec2 at_a = u + 0.5 * v, at_b = u - 0.5 * v;
         if (inside(at_a) && inside(at_b)) {
-            float e = 0.0;
+            float e = 0.0, light = 0.0;
             vec3 both = vec3(0.0);
             for (int y = -1; y <= 1; y++)
                 for (int x = -1; x <= 1; x++) {
                     const vec2 o = 2.0 * vec2(x, y) * px;
                     const vec3 a = textureLod(scene_a, at_a + o, 0.0).rgb, b = textureLod(scene_b, at_b + o, 0.0).rgb;
-                    e += gap(a, b);
+                    e += gap(a, b), light += max(max(a.r, max(a.g, a.b)), max(b.r, max(b.g, b.b)));
                     if (x == 0 && y == 0) both = 0.5 * (a + b);
                 }
-            const float k = 1.0 - smoothstep(0.06, 0.15, e / 9.0);
+            // (JL1: as far apart as they may be in the light there: in a dark hole all of it is within the bright scenes' 0.06)
+            if (pc.trust != 0) e *= 0.5 / clamp(light / 9.0, 0.15, 0.5);
+            float k = 1.0 - smoothstep(0.06, 0.15, e / 9.0);
+            if (pc.trust != 0 && k > 0.0 && !fits(at_a, at_b)) k = 0.0;   // (JL1: and the figure's own motion as the world's is)
+            if (pc.trust != 0 && k > 0.0 && texelFetch(depth, texel(at_b), 0).r > kFadeNear) {
+                // (JL1: close to the camera, a figure only where the new frame has one, moving so: where the depth and the motion
+                // the game wrote disagree at the edges of what it faded out, the places on the way met nothing that moves)
+                vec2 own;
+                if (!figure(texel(at_b), own) || length(own - v * vec2(pc.render)) > 1.5 + 0.03 * length(v * vec2(pc.render))) k = 0.0;
+            }
             c = mix(c, both, k);
             shown = mix(shown, vec3(0.1, 0.2, 0.9), k);
         }

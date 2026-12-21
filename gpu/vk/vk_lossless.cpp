@@ -131,8 +131,9 @@ struct Program {
 struct GuidePush {   // (fg_guide.comp's)
     float reproject[16], jitter[2];
     int32_t size[2], render[2], mode, turn, more;
+    int32_t trust;   // (JL1)
 };
-static_assert(sizeof(GuidePush) == 100);
+static_assert(sizeof(GuidePush) == 104);
 struct SwingPush {   // (LSG5: fg_swing.comp's)
     float reproject[16], jitter[2];
     int32_t size[2], render[2], mode, then;
@@ -972,6 +973,15 @@ int guide_mode() {
     static const int mode = getenv("RX_VK_LOSSLESS_GUIDE") ? std::clamp(atoi(getenv("RX_VK_LOSSLESS_GUIDE")), 0, 2) : 1;
     return mode;
 }
+/// (2026-12-21, JL1) RX_VK_LOSSLESS_TRUST=0: as before. Close to the camera the game fades out what would fill the screen (Link when the
+/// camera is at his head, the walls of a hole he crawls through) and still writes it into its depth and motion: the guide moved the
+/// stone the pictures show by the motion of something they do not, the jelly near Link's head and in crawl spaces. With it on, the
+/// guide holds the game's motion against what the two pictures show at each place, its light as bright, and leaves to Lossless
+/// Scaling what does not fit (fg_guide.comp fits); a figure's own motion likewise, in the light there
+bool trust_check() {
+    static const bool on = !getenv("RX_VK_LOSSLESS_TRUST") || atoi(getenv("RX_VK_LOSSLESS_TRUST")) != 0;
+    return on;
+}
 /// (2026-12-16, LSG4) RX_VK_FG_LSG4=0: as before (LSG3). What near things of the still world hide is taken from the frame that shows it, and a
 /// strip from one frame alone has the brightness of its place (fg_guide.comp); vk_framegen.cpp's part of it, the HUD's pieces and
 /// the room FSR 3.1 asks for when it is chosen again, goes by the same switch
@@ -1047,6 +1057,7 @@ bool guide(VkCommandBuffer cmd, const Inputs& in) {
     push.render[0] = (int32_t)in.render_width, push.render[1] = (int32_t)in.render_height, push.mode = guide_mode();
     const bool then = chain.depth_then.image && chain.depth_of + 1 == in.sequence;
     push.more = !lsg4() ? 0 : then ? 2 : 1;
+    push.trust = trust_check() ? 1 : 0;
     const VkClearColorValue none{};
     const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     for (const Image* i : {&chain.outlines[0], &chain.middles}) vkCmdClearColorImage(cmd, i->image, VK_IMAGE_LAYOUT_GENERAL, &none, 1, &all);

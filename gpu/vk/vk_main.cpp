@@ -504,8 +504,9 @@ bool create_device() {
     if (presenter_family != UINT32_MAX) queues(presenter_family, presenter_index + 1);
     (void)q;
     // (and the presenter's waits for its presents to be shown: VK_KHR_present_id + VK_KHR_present_wait, where the driver has them)
-    const bool want_present_wait = presenter_family != UINT32_MAX && has_extension(exts, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
-                                   has_extension(exts, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    // (2026-12-21, QL1: and frame generation's pacing thread's waits for room in the swapchain's queue, vk_replay.cpp present_wait_room)
+    const bool want_present_wait = (presenter_family != UINT32_MAX || present_queue_limit() >= 0) &&
+                                   has_extension(exts, VK_KHR_PRESENT_ID_EXTENSION_NAME) && has_extension(exts, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
     if (want_present_wait)
         for (const char* name : {VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_KHR_PRESENT_WAIT_EXTENSION_NAME}) {
             bool listed = false;
@@ -737,16 +738,21 @@ bool create_device() {
     dev.present_family = dev.queue_family;
     if (compute_family != UINT32_MAX) vkGetDeviceQueue(dev.device, compute_family, 0, &dev.present_queue), dev.present_family = compute_family;
     dev.presenter_queue = VK_NULL_HANDLE;
-    if (presenter_family != UINT32_MAX) {
-        vkGetDeviceQueue(dev.device, presenter_family, presenter_index, &dev.presenter_queue), dev.presenter_family = presenter_family;
+    {
         const VkPhysicalDevicePresentIdFeaturesKHR* pid = reflex_present_id_features();
         dev.present_wait = want_present_wait && (pid ? pid->presentId : present_id.presentId) && present_wait.presentWait;
+    }
+    if (presenter_family != UINT32_MAX) {
+        vkGetDeviceQueue(dev.device, presenter_family, presenter_index, &dev.presenter_queue), dev.presenter_family = presenter_family;
         logf("vk: the presenter thread's queue: family %u, queue %u%s; waits for its presents to be shown: %s", presenter_family,
              presenter_index, presenter_family == dev.queue_family ? " (the replay's family)" : " (a compute family)",
              dev.present_wait ? "yes (VK_KHR_present_wait)" : "no");
     } else if (presenter_wanted) {
         logf("vk: no second queue for the presenter thread: presents on the game's thread");
     }
+    if (present_queue_limit() >= 0)
+        logf("vk: present queue (QL1): %s", dev.present_wait ? "frame generation's presents wait for room, at most RX_VK_ANTILAG_QUEUE "
+             "frames waiting for the screen before them (VK_KHR_present_wait)" : "no VK_KHR_present_wait here: the swapchain's own wait, as before");
     if (dev.buffer_marker) buffer_markers_init();
     coopmat_init();
     reflex_device_created();

@@ -21,6 +21,28 @@ static volatile LONG nvsync;
 static HANDLE vsync_thread;
 
 static int fps_max(void);   /* (below: HOS_FPS_MAX) */
+/* (2026-12-21, QL1) A cap's frame period. The console's screen runs at 59.94 Hz (host/ps5/hos_sdl_ps5.c: its 59.94 Hz mode), so the caps
+   of 30 and 60 are two of its refreshes and one, 33.37 and 16.68 ms, not 33.33 and 16.67: paced a thousandth faster than the screen
+   takes them, the frames had filled the swapchain's queue, two or three of them waiting to be shown (gpu/vk/vk_replay.cpp QL1).
+   HOS_VI_SCREEN_RATE=0: the round periods, as before. Elsewhere as before */
+#ifdef __PROSPERO__
+int hos_sdl_refresh_mhz(void *window);   /* (host/ps5/hos_sdl_ps5.c: the display mode's, 59940) */
+#endif
+static int64_t period_of(int fps) {
+#ifdef __PROSPERO__
+    static int on = -1;
+    if (on < 0) {
+        on = !(getenv("HOS_VI_SCREEN_RATE") && atoi(getenv("HOS_VI_SCREEN_RATE")) == 0);
+        if (on) hos_log("vi: the caps of 30 and 60 at two refreshes and one of the screen's %.3f Hz (QL1, HOS_VI_SCREEN_RATE=0: 30 and 60)",
+                        hos_sdl_refresh_mhz(NULL) / 1000.0);
+    }
+    if (on && (fps == 30 || fps == 60)) {
+        const int mhz = hos_sdl_refresh_mhz(NULL);
+        if (mhz > 59000 && mhz < 61000) return (int64_t)(60 / fps) * 1000000000000LL / mhz;
+    }
+#endif
+    return 1000000000LL / fps;
+}
 /* (longshot #1235, e9478ed6) The ticker's wait. hos_sleep_ns under a millisecond yields in a loop until the time (hos_thread.c), so an
    uncapped ticker (1 ms period) spun a core. This waits on a thread-local high-resolution waitable timer instead, as
    sleep_ns does for the game's own sleeps; the timer cannot be made: hos_sleep_ns. HOS_VSYNC_YIELD=1: hos_sleep_ns
@@ -52,9 +74,9 @@ static void vsync_sleep(int64_t ns) {
 }
 static DWORD WINAPI vsync_main(void *p) {
     (void)p;
-    int64_t next = hos_now_ns() + 1000000000LL / fps_max();
+    int64_t next = hos_now_ns() + period_of(fps_max());
     for (;;) {
-        const int64_t period = 1000000000LL / fps_max();   /* (each tick: the menu's cap changes in play) */
+        const int64_t period = period_of(fps_max());   /* (each tick: the menu's cap changes in play) */
         const int64_t now = hos_now_ns();
         if (next > now) vsync_sleep(next - now);
         next += period;
@@ -688,7 +710,7 @@ void hos_vi_native_presented(const int64_t phases[4]) {
     }
     const int64_t now = hos_now_ns();
     realtime_step(now);   /* (first: it reads the menu's cap, fps_refresh) */
-    const int64_t period = 1000000000LL / fps_max() * present_interval;
+    const int64_t period = period_of(fps_max()) * present_interval;
     /* (behind by more than a frame: the next one is paced from now, with no burst to catch up) */
     next_frame_at = next_frame_at && now - next_frame_at < period ? next_frame_at + period : now + period;
     {   /* (the display queue: this frame is shown one interval after the last, or now when the display waits) */

@@ -73,6 +73,18 @@ Keep **your DLL to yourself**: it is not part of this project and must not be sh
 - **Navi's glow** moves with her instead of staying behind on the world.
 - **Lock-on darkening.** The darkened edges of the screen while a target is locked no longer break off at the sides when
   the camera moves.
+- **Close to the camera and in crawl holes** (4.0.2, `JL1`). When the camera comes close, the game fades out what would fill
+  the screen (Link's head, the walls and roots of a hole he crawls through) but still writes it into its depth and motion. The
+  guide moved the stone you see by the motion of what you don't: shards and a strong jelly. It now checks the game's motion
+  against the two pictures themselves, in the light of the place, and leaves what doesn't fit to Lossless Scaling; close to the
+  camera, the game's motion is taken only where the pictures show it. Normal play keeps the guide as before.
+
+### Input delay
+
+The game ran its 30 a thousandth faster than the screen's 59.94 Hz takes frames, so the console's swapchain filled up and
+every frame waited behind two or three others before it was shown. Since 4.0.2 (`QL1`) the caps of 30 and 60 follow the
+screen's refresh, and frame generation's presents wait until no frame is still waiting for the screen before them. Frame
+generation's frames reach the screen about 30 ms sooner.
 
 ### Shared with FSR 3.1's frame generation
 
@@ -193,6 +205,9 @@ Nothing needs to be changed. These lines can be added to `longshot_env.txt` for 
 | `RX_VK_LOSSLESS_GUIDE=0` | Lossless Scaling's frames exactly as it makes them, without the guide |
 | `RX_VK_FG_LSG4=0` | Without the fixes for near objects, the lock-on darkening and the speech bubbles |
 | `RX_VK_FG_LSG5=0` | Without the 180 degree turn fix |
+| `RX_VK_LOSSLESS_TRUST=0` | Without the close-up and crawl hole fix (4.0.2) |
+| `RX_VK_ANTILAG_QUEUE=1` | Allow one frame waiting for the screen (default 0: none; `off`: as before 4.0.2) |
+| `HOS_VI_SCREEN_RATE=0` | The caps of 30 and 60 at exactly 30 and 60 fps, as before 4.0.2 |
 | `RX_VK_LOSSLESS_DLL=<path>` | Another place for the DLL |
 
 ---

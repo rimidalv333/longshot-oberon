@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **kstuff and ShadowMount (ShadowMountPlus) are mandatory.** Both must be running on the console, or the title does not start.
 
-This builds the PS5 title (`PPSA93339`) from **your own** game file. The release zip (`longshot-oberon-4.0.1.zip`)
+This builds the PS5 title (`PPSA93339`) from **your own** game file. The release zip (`longshot-oberon-4.0.2.zip`)
 carries the source and every tool the build needs; nothing is downloaded and nothing is installed (on macOS, Homebrew's
 compiler is used instead, see below). All three builders make the same `dist/PPSA93339` from the same zip and game file.
 
@@ -25,9 +25,9 @@ Unzip **inside Linux or WSL** (your Linux home folder, not a Windows drive: it b
 
 ```bash
 cd ~
-cp /mnt/c/Users/<you>/Downloads/longshot-oberon-4.0.1.zip .   # WSL: from the Windows Downloads folder
+cp /mnt/c/Users/<you>/Downloads/longshot-oberon-4.0.2.zip .   # WSL: from the Windows Downloads folder
 sudo apt install -y unzip                                       # if unzip is missing
-unzip longshot-oberon-4.0.1.zip
+unzip longshot-oberon-4.0.2.zip
 cd longshot_oberon
 bash build.sh /mnt/d/Games/oot.nup                              # a Windows path is under /mnt/<drive>/
 ```
@@ -54,7 +54,7 @@ Community-maintained and **unconfirmed/untested by the maintainer**; Linux/WSL a
 
 ```bash
 brew install llvm lld coreutils python@3.12
-unzip longshot-oberon-4.0.1.zip
+unzip longshot-oberon-4.0.2.zip
 cd longshot_oberon
 "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
@@ -104,7 +104,7 @@ Everything in `dist/PPSA93339` that was made from your game (`eboot.bin`, `image
 ```bash
 git clone https://github.com/rimidalv333/longshot-oberon.git
 cd longshot-oberon
-unzip -q ../longshot-oberon-4.0.1.zip 'longshot_oberon/deps/*' -d /tmp/lo && mv /tmp/lo/longshot_oberon/deps .
+unzip -q ../longshot-oberon-4.0.2.zip 'longshot_oberon/deps/*' -d /tmp/lo && mv /tmp/lo/longshot_oberon/deps .
 bash build.sh /path/to/oot.nup      # or build.cmd on Windows
 ```
 
