@@ -917,5 +917,5 @@ yourself, from a copy of the game you own and dumped yourself, and run it on you
 is encouraged - that is what the one-command build is for.
 
 Distributing this project **already built** - as a PKG, an FPKG, or an archive of the whole project with the game included
-- distributes that copyrighted game to people who do not own it. That is piracy. It is not endorsed or supported by this
+distributes that copyrighted game to people who do not own it. That is piracy. It is not endorsed or supported by this
 project's author, whatever form it takes.
