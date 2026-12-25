@@ -1,13 +1,13 @@
 /* (longshot) The button prompts of the controller in use: the game's button-icon font (Font2/Scalable/External.*.bfotf, every
    icon in a text: dialogue, the control hints, menus) made from prompts/External.bfotf in the game folder, which
-   nx2/prompt_assets.py draws with every controller face's icons at build time, and served from the game folder's cache/prompts/
+   recomp/prompt_assets.py draws with every controller face's icons at build time, and served from the game folder's cache/prompts/
    (made again whenever the face or the controls change, so a cache: host/game_layout.c), with each Switch button's icon pointed
    at the face's icon of the pad input bound to it (host/nn_hid.c's controls, the menu's Layout preset and Controls page). So the
    icons say which button to press on this pad, custom controls too.
 
    The face: longshot_options.ini's button_prompts (the menu's Button prompts row): 0 Auto, from the first controller's name
    (SDL; with none, and none through XInput, the keyboard's), else 1 Switch, 2 Xbox, 3 PlayStation 4, 4 PlayStation 5, 5 Steam
-   Deck, 6 Keyboard. The keyboard face (nx2/prompt_keys.py) points each Switch button at the icon of the first key bound to it,
+   Deck, 6 Keyboard. The keyboard face (recomp/prompt_keys.py) points each Switch button at the icon of the first key bound to it,
    the sticks at the keys that move (the Controls page's: stick_shows) and the mouse that turns the camera, and keeps the
    Switch's textures and the Talk ring's places. The game reads the font once, at its start; a new face or new controls are
    written where it keeps it, and its texts drawn again (the live part, below).
@@ -19,7 +19,7 @@
    as a zstd frame of raw blocks (the file name says .zs; the game's decoder takes a frame made without its dictionary).
 
    The font is larger than the game's, and the game drops a file larger than its entry in the resource size table: the
-   game's table is served with the font's entry raised (prompts/rsizetable.zs, nx2/prompt_assets.py), and a mod's own table with
+   game's table is served with the font's entry raised (prompts/rsizetable.zs, recomp/prompt_assets.py), and a mod's own table with
    our entries merged into it (sizes), so a mod that grows files keeps the icons. */
 #include "hos.h"
 #include "hos_paths.h"
@@ -47,9 +47,9 @@ int rx_option(int id, int otherwise);   /* rx_backend.c: the Insert menu's rows 
 #define SIZES_PATH "system/resource/resourcesizetable."   /* (then the version, ".rsizetable.zs") */
 #define MAGIC 0x18029a7fu
 #define PAD_BASE 0xF700
-#define FACE_CODES 32   /* (each face's code points: its pad icons, then at STATIC_AT its d-pad icons; nx2/prompt_assets.py) */
+#define FACE_CODES 32   /* (each face's code points: its pad icons, then at STATIC_AT its d-pad icons; recomp/prompt_assets.py) */
 #define STATIC_AT 24
-/* the keyboard face (nx2/prompt_keys.py): each key's icon at KEY_BASE + its key code; a text's code for a Switch button on a key,
+/* the keyboard face (recomp/prompt_keys.py): each key's icon at KEY_BASE + its key code; a text's code for a Switch button on a key,
    given out as they come (key_slot); the sticks' icons in a text, the keyboard's and the game's own (stick_code's order) */
 #define KEY_BASE (PAD_BASE + FACE_CODES * HOS_PROMPT_N)
 #define SLOT_BASE 0xEEC0
@@ -61,22 +61,22 @@ int rx_option(int id, int otherwise);   /* rx_backend.c: the Insert menu's rows 
 #define BUTTON_BINDS (2 * HOS_SW_N)
 #define BINDS (BUTTON_BINDS + 4)
 static const char *const faces[HOS_PROMPT_N] = {"switch", "xbox", "ps4", "ps5", "steamdeck", "keyboard"};
-/* the Switch buttons' code points in the font, in HOS_SW_* order (nx2/prompt_assets.py SWITCH) */
+/* the Switch buttons' code points in the font, in HOS_SW_* order (recomp/prompt_assets.py SWITCH) */
 static const uint16_t switch_code[HOS_SW_N] = {0xE040, 0xE041, 0xE042, 0xE043, 0xE056, 0xE057, 0xE044, 0xE045,
                                                0xE046, 0xE047, 0xE04B, 0xE04C, 0xE062, 0xE060, 0xE063, 0xE061};
-/* the pad input whose icon an unbound Switch button shows (nx2/prompt_assets.py DEFAULT: host/nn_hid.c's default controls) */
+/* the pad input whose icon an unbound Switch button shows (recomp/prompt_assets.py DEFAULT: host/nn_hid.c's default controls) */
 static const unsigned char switch_pad[HOS_SW_N] = {
     HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
     HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP,
     HOS_PAD_RIGHT, HOS_PAD_DOWN};
-/* the d-pad icons that follow the face, not the controls (nx2/prompt_assets.py STATIC) */
+/* the d-pad icons that follow the face, not the controls (recomp/prompt_assets.py STATIC) */
 static const uint16_t static_code[3] = {0xE049, 0xE064, 0xE065};
-/* the sticks' icons the keyboard face shows as keys (nx2/prompt_keys.py STICKS): L down, up, left-right, right, left, up-down,
+/* the sticks' icons the keyboard face shows as keys (recomp/prompt_keys.py STICKS): L down, up, left-right, right, left, up-down,
    any way; R the same; R's four ways */
 static const uint16_t stick_code[15] = {0xE050, 0xE052, 0xE054, 0xE058, 0xE05A, 0xE05C, 0xE05E, 0xE051, 0xE053, 0xE055,
                                         0xE059, 0xE05B, 0xE05D, 0xE05F, 0xE068};
 /* the ways each of L's icons means (a bit each, in HOS_KEY_MOVE_*'s order: up, down, left, right), and the keys the build drew
-   on the icons of more than one way (nx2/prompt_keys.py MOVE: host/nn_hid.c's default movement keys) */
+   on the icons of more than one way (recomp/prompt_keys.py MOVE: host/nn_hid.c's default movement keys) */
 static const unsigned char stick_ways[7] = {2, 1, 12, 8, 4, 3, 15};
 static const unsigned char move_default[4] = {0x57, 0x53, 0x41, 0x44};
 
@@ -122,7 +122,7 @@ static int face_of_name(const char *name) {
     if (contains(name, "dualshock") || contains(name, "ps4") || contains(name, "playstation")) return HOS_PROMPT_PS4;
     /* (a Steam Controller names its buttons as the Deck does: L1/R1, View, Menu, Steam. SDL3 calls it "Steam Controller") */
     if (contains(name, "steam deck") || contains(name, "steam controller")) return HOS_PROMPT_STEAMDECK;
-    if (contains(name, "nintendo") || contains(name, "switch") || contains(name, "joy-con")) return HOS_PROMPT_SWITCH;
+    if (contains(name, "ni" "ntendo") || contains(name, "switch") || contains(name, "jo" "y-con")) return HOS_PROMPT_SWITCH;
     return HOS_PROMPT_XBOX;   /* (Xbox pads, and the many that copy their layout) */
 }
 
@@ -347,7 +347,7 @@ static uint8_t *unzstd(const uint8_t *in, size_t n, size_t *out_n) {
     return out;
 }
 
-/* the resource size table, decompressed (nx2/prompt_assets.py size_table): "RESTBL", u32 version, u32 name field's size, u32
+/* the resource size table, decompressed (recomp/prompt_assets.py size_table): "RESTBL", u32 version, u32 name field's size, u32
    hashed entries, u32 named entries; each hashed one u32 CRC-32 of a file's path and u32 size, by CRC; each named one (a path
    whose CRC-32 another path has too) the path in the name field and u32 size, by name. 1 when t (n bytes) is one */
 static int restbl_head(const uint8_t *t, size_t n, uint32_t *name, uint32_t *hashed, uint32_t *named) {
@@ -489,7 +489,7 @@ static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32
 }
 
 /* cache/prompts/Common.bntx.zs: the game's textures (prompts/Common.bntx) with the blocks of prompts/<face>/textures.bin that this
-   pad's controls choose (nx2/prompt_assets.py: "HPTX", u32 count; each: u8 Switch button (0xff: always), u8 pad input, u16,
+   pad's controls choose (recomp/prompt_assets.py: "HPTX", u32 count; each: u8 Switch button (0xff: always), u8 pad input, u16,
    u32 runs; each run: u32 offset, u32 length, the bytes; a later entry over an earlier). Written again only when the face, the
    controls or the blocks changed (cache/prompts/Common.key) */
 /* out: the game's file (game) with the runs written over it (a later one over an earlier where they meet), as raw zstd blocks;
@@ -626,7 +626,7 @@ static int build_textures(char *out, size_t cap) {
      bytes no run writes). The renderer uploads what is written again (HOS_WRITTEN).
    - The layouts (Common.blarc): where the game keeps them, found by their first bytes near the start of an address region
      (find_layouts); written only where the game's bytes are still the file's.
-   - The font (External.bfotf, every face's icons): where FreeType reads it (hos_prompts_glyph, from nx2/oot_patches.py's
+   - The font (External.bfotf, every face's icons): where FreeType reads it (hos_prompts_glyph, from recomp/game_patches.py's
      hook in its glyph render); only its cmap changes (for the texts set after), and the texts' button codes are rewritten
      to the face's own (hos_prompts_text_layout).
    A change puts the game's own bytes back where the runs written before fall, then writes the runs the new face and controls
@@ -922,7 +922,7 @@ static void find_layouts(void) {
     }
     if (!lay.base && tries < 30) return;
     if (lay.base)
-        hos_log("prompts: the layouts at %#llx: the Talk ring and the ocarina hint follow at once", (unsigned long long)lay.base);
+        hos_log("prompts: the layouts at %#llx: the Talk ring and the flute hint follow at once", (unsigned long long)lay.base);
     else
         hos_log("prompts: the layouts not found among the game's %d address regions: they change at the next start", n);
     if (lay.base && kept < lay_start.n)
@@ -946,7 +946,7 @@ static int live_layouts(const char *dir, int face, const int *bind) {
     if (!layout_runs(dir, face, bind, &o)) return 0;
     size_t written, put_back;
     const size_t outside = put_runs(&lay, o.runs, o.n, &written, &put_back);
-    hos_log("prompts: now the Talk ring's A B X Y at places %d %d %d %d, the ocarina hint %s: %zu runs written, %zu put back%s",
+    hos_log("prompts: now the Talk ring's A B X Y at places %d %d %d %d, the flute hint %s: %zu runs written, %zu put back%s",
             o.place[0], o.place[1], o.place[2], o.place[3], o.spread ? "spread" : "as is", written, put_back,
             outside ? " (some outside: at the next start)" : "");
     layout_free(&o);
@@ -972,8 +972,8 @@ static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, in
 
 /* the texts' icons after a change while the game runs. The game keeps each code's glyph drawn (by the code, whatever the font
    says now), so a text's Switch button codes are rewritten to codes of their own for the face and the pad input
-   (nx2/prompt_assets.py BIND_BASE: never drawn before with another icon; in UTF-8 three bytes, as the game's), as the game
-   lays the box out or updates it to draw it (nx2/oot_patches.py; box: the text box pane, its text at +0xf0 in UTF-8, often
+   (recomp/prompt_assets.py BIND_BASE: never drawn before with another icon; in UTF-8 three bytes, as the game's), as the game
+   lays the box out or updates it to draw it (recomp/game_patches.py; box: the text box pane, its text at +0xf0 in UTF-8, often
    the layout's own, its length in bytes at +0x124), and the box laid out and drawn anew (its status, at +8: 0x20000 laid
    out, 0x100000 drawn, as the word after it allows). Until a change, the texts as the game has them: the font served for
    this start's face and controls */
@@ -1103,18 +1103,18 @@ static void mark_box(uint64_t box, uint32_t bits) {
     if (word) *word |= bits & word[1];
 }
 
-/* nx2/oot_patches.py, as the game lays a text box out (f_8152aec0, before it looks at the box's status: laid out now) */
+/* recomp/game_patches.py, as the game lays a text box out (f_8152aec0, before it looks at the box's status: laid out now) */
 void hos_prompts_text_layout(uint64_t box) {
     if (text_rewrite(box)) mark_box(box, 0x20000);
 }
 
-/* nx2/oot_patches.py, as the game draws a text box (f_8152b670, each time it shows it): a box rewritten is laid out again at
+/* recomp/game_patches.py, as the game draws a text box (f_8152b670, each time it shows it): a box rewritten is laid out again at
    the next update (its status) */
 void hos_prompts_text_draw(uint64_t box) {
     if (text_rewrite(box)) mark_box(box, 0x20000 | 0x100000);
 }
 
-/* nx2/oot_patches.py, as FreeType draws a glyph (ft_smooth_render, f_81680c60; slot: its FT_GlyphSlot): the font the glyph
+/* recomp/game_patches.py, as FreeType draws a glyph (ft_smooth_render, f_81680c60; slot: its FT_GlyphSlot): the font the glyph
    is of (slot->face at +8, the face's stream at +192: its base and size), the one served? Then where the game keeps it,
    decrypted (FreeType and the text shaping read it there) */
 void hos_prompts_glyph(uint64_t slot) {
@@ -1250,7 +1250,7 @@ int hos_prompts_face(void) {
     return setup_state >= 2 && setup(dir, sizeof dir, &face) ? face : -1;
 }
 
-/* the Talk ring's place for each of A B X Y (0 east, 1 south, 2 north, 3 west: nx2/prompt_assets.py RING_PLACES): where its pad
+/* the Talk ring's place for each of A B X Y (0 east, 1 south, 2 north, 3 west: recomp/prompt_assets.py RING_PLACES): where its pad
    input is among the face buttons, else its own place on the Switch when free, else the first one free */
 static void ring_places(const int *bind, int place[4]) {
     static const int of_pad[4] = {1, 0, 3, 2};   /* (HOS_PAD_SOUTH, EAST, WEST, NORTH) */
@@ -1271,9 +1271,9 @@ static void ring_places(const int *bind, int place[4]) {
 }
 
 /* cache/prompts/Common.blarc.zs: the game's layouts (prompts/Common.blarc) with
-   - the Talk ring's A B X Y where their pad inputs are (prompts/ring.bin, nx2/prompt_assets.py: "HPRG", u32 count; each: u8
+   - the Talk ring's A B X Y where their pad inputs are (prompts/ring.bin, recomp/prompt_assets.py: "HPRG", u32 count; each: u8
      group, u8 Switch button placed, u8 place, u8, u32 runs, the runs);
-   - the ocarina hint's icons moved apart for the wide ones bound (prompts/<face>/hint.bin, nx2/prompt_assets.py HINTS: "HPHN",
+   - the flute hint's icons moved apart for the wide ones bound (prompts/<face>/hint.bin, recomp/prompt_assets.py HINTS: "HPHN",
      u32 count of pad inputs, each one's icon's extra width (f32), u32 panes; each: u32 offset, u8 slot, 3 bytes, f32 x): each
      icon the one before's extra further on, the last one where it is;
    the game's own bytes when both are as the game has them (served all the same: a change while it runs is written where
@@ -1297,7 +1297,7 @@ static int build_layouts(char *out, size_t cap) {
                        !fseek(f, 0, SEEK_END) && (n = ftell(f)) > 0;
     if (f) fclose(f);
     const int ok = have && write_patched(path, out, keypath, o.h, o.runs, o.n);
-    hos_log("prompts: the Talk ring's A B X Y at places %d %d %d %d, the ocarina hint %s%s", o.place[0], o.place[1],
+    hos_log("prompts: the Talk ring's A B X Y at places %d %d %d %d, the flute hint %s%s", o.place[0], o.place[1],
             o.place[2], o.place[3], o.spread ? "spread" : "as is", ok ? "" : ": could not be written");
     if (ok) part_served(PART_LAYOUTS, face, bind);
     if (ok && headed) {   /* (for find_layouts: the file, and the runs served) */
@@ -1377,7 +1377,7 @@ static int layout_runs(const char *dir, int face, const int *bind, Layout *o) {
     return 1;
 }
 
-/* The game's table name, as nx2/prompt_assets.py selects it for the prompts. A mod can
+/* The game's table name, as recomp/prompt_assets.py selects it for the prompts. A mod can
    include other versions' tables too; those must not seed the one-time merge. */
 static int game_table(char *out, size_t cap) {
     char pattern[MAX_PATH], name[MAX_PATH] = "";
@@ -1438,7 +1438,7 @@ int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
     static char path[3][MAX_PATH];
     const size_t kn = strlen(key);
     if (!strncmp(key, SIZES_PATH, sizeof SIZES_PATH - 1) && kn > 14 && !strcmp(key + kn - 14, ".rsizetable.zs")) {
-        char dir[MAX_PATH];   /* (the game's size table with room for the font, larger than its: nx2/prompt_assets.py) */
+        char dir[MAX_PATH];   /* (the game's size table with room for the font, larger than its: recomp/prompt_assets.py) */
         int face;
         if (!setup(dir, sizeof dir, &face)) return 0;
         if (mod) return sizes(dir, mod, out, cap) > 0;

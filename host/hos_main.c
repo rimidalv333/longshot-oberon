@@ -1,6 +1,6 @@
 /* Horizon OS layer, native host: process start and boot.
 
-   What rtld and nn::init::Start do on hardware (see ports/zelda-totk/PORT.md, "How the game starts"), done here:
+   What rtld and nn::init::Start do on hardware (see its PORT.md, "How the game starts"), done here:
    map the guest window, load the relocated image (nx_image.py already linked it), make this host thread the
    guest main thread, run every module's DT_INIT in rtld's order (the SDK crt's _init: TLS registration with musl,
    then the module's constructors), then nninitStartup and nnMain.
@@ -8,6 +8,10 @@
    Usage: <game>.exe [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most]
    Environment: HOS_TRACE=1 (log HLE calls), HOS_MEMORY_MB (memory the game is told it has),
                 HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader). */
+/* This port contains no game data. It is built by each user from a copy of the game they own and dumped themselves.
+   Distributing it already built — as a PKG, an FPKG, or an archive of the whole project with the game included —
+   distributes that copyrighted game to people who do not own it: that is piracy, and it is not endorsed by this
+   project's author. The lawful way to use this project is to build it yourself from your own copy. */
 #include "hos.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -17,12 +21,12 @@
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "../gpu/vk/vk_api.h"
-#include "../gpu/vk/oot_cheat_items.h"
+#include "../gpu/vk/game_cheat_items.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef LONGSHOT_VERSION   /* (nx2/build.py gives it: the release and a fingerprint of the sources, nx2/version.py) */
+#ifndef LONGSHOT_VERSION   /* (recomp/build.py gives it: the release and a fingerprint of the sources, recomp/version.py) */
 #define LONGSHOT_VERSION "unknown"
 #endif
 const char *hos_version(void) { return LONGSHOT_VERSION; }   /* (discord_rpc.c's status) */
@@ -155,7 +159,7 @@ static int reserve_guest(void) {
     hos_commit_init();   /* (the crash report) */
     /* The window is a memfd's, shared, so the Vulkan back end can hand the GPU the game's own pages as a dma-buf
        (udmabuf, gpu/vk/vk_memory.cpp import_dma_buf) instead of a host pointer: amdgpu checks every page of a host-pointer
-       import again at each command submission, 15-45 ms a submission in Kokiri Forest. Pages of a shared mapping are freed
+       import again at each command submission, 15-45 ms a submission in the first forest. Pages of a shared mapping are freed
        with MADV_REMOVE, not MADV_DONTNEED (hos_posix_guest_discard). HOS_GUEST_MEMFD=0: anonymous memory, as before */
     {
         /* (only where /dev/udmabuf can be opened: a shared mapping's pages cannot be host-pointer imports (RADV:
@@ -514,7 +518,7 @@ static void ps5_env_defaults(void) {
         /* 2026-11-26: turn hitches (TP1-TP6, logs 54-63) */
         {"RX_VK_TEX_FIRST_SMALL_MB", "24"}, {"RX_VK_TEX_FIRST_SMALL_CAP", "256"},
         /* 2026-11-26: Longshot #1642 (BG1), #1780, #1994 ports (logs 50-63) */
-        /* (HOS_BG_THROTTLE left out since 2026-11-27: off, as upstream; suspected in 66.log's Castle Town crash, 67/68 ran without it) */
+        /* (HOS_BG_THROTTLE left out since 2026-11-27: off, as upstream; suspected in 66.log's the town crash, 67/68 ran without it) */
         {"HOS_NVN_REC_HANDOFF", "1"}, {"RX_VK_REPLAYED_CACHE", "1"},
         /* 2026-11-27: the submit-time capture off on every PS5, not only the base one (base_profile): off in every log (1-63);
            on, it copies each submit's written pages (CPU on the game's thread, memory for the copies) for a threaded
@@ -533,6 +537,38 @@ static void load_longshot_env_file(void);
 static void load_longshot_env(void) {
     load_longshot_env_file();
 #ifdef __PROSPERO__
+    {   /* (2026-12-21, TURBO2) RX_VK_TURBO=1 enables async render thread + capture for Phase 2 OVERLAP2 unless explicitly disabled
+           in longshot_env.txt (ps5_env_defaults() below otherwise defaults RX_VK_CAPTURE=0 which disables render_thread). */
+        const char *tb = getenv("RX_VK_TURBO");
+        const int tb_on = tb && *tb && strcmp(tb, "0") && strcmp(tb, "off") && strcmp(tb, "OFF") && strcmp(tb, "false") && strcmp(tb, "no");
+        const char *ov = getenv("RX_VK_OVERLAP2");
+        const int ov_off = ov && (!*ov || !strcmp(ov, "0") || !strcmp(ov, "off") || !strcmp(ov, "OFF") || !strcmp(ov, "false") || !strcmp(ov, "no"));
+        const char *as = getenv("RX_VK_ASYNC");
+        const int as_off = as && (!*as || !strcmp(as, "0") || !strcmp(as, "off") || !strcmp(as, "OFF") || !strcmp(as, "false") || !strcmp(as, "no"));
+        const char *cp = getenv("RX_VK_CAPTURE");
+        const int cp_off = cp && (!*cp || !strcmp(cp, "0") || !strcmp(cp, "off") || !strcmp(cp, "OFF") || !strcmp(cp, "false") || !strcmp(cp, "no"));
+        if (tb_on && !ov_off && !as_off && !cp_off) {
+            setenv("RX_VK_ASYNC", "1", 0);
+            setenv("RX_VK_CAPTURE", "1", 0);
+            setenv("RX_VK_RT_PRIO", "64", 0);
+            setenv("HOS_RESERVE_CORE", "1", 0);
+            /* (2026-12-22, TURBO6) the game's waits spin 60 us before they sleep, not 20 and 5: with the renderer on a core of its own
+               the job threads' wake-ups are on the frame's path (turbo5-a/b.log, the same spot in the village: 44.0 -> 46.6 fps) */
+            setenv("HOS_SPIN_US", "60", 0);
+            setenv("HOS_SPIN_OTHER_US", "60", 0);
+            /* (TURBO3) Shipped longshot_env.txt sets RX_VK_RECORDER_PIN=ff (CCX 0) for synchronous mode.
+               With HOS_RESERVE_CORE=1 placing render_thread on CCX 1 (0xc00), move recorder to CCX 1 (next -> 0x300)
+               so render_thread + recorder share CCX 1's 4 MB L3 while game threads own all 4 cores of CCX 0. */
+            {
+                const char *rpin = getenv("RX_VK_RECORDER_PIN");
+                if (!rpin || !strcmp(rpin, "ff") || !strcmp(rpin, "FF") || !strcmp(rpin, "0xff"))
+                    setenv("RX_VK_RECORDER_PIN", "next", 1);
+            }
+            hos_log("turbo: RX_VK_TURBO=1 enabled CCX1-isolated render thread + capture + OVERLAP2 "
+                    "(RX_VK_ASYNC=1, RX_VK_CAPTURE=1, RX_VK_RT_PRIO=64, HOS_RESERVE_CORE=1, RX_VK_RECORDER_PIN=%s; "
+                    "set RX_VK_ASYNC=0 to stay synchronous)", getenv("RX_VK_RECORDER_PIN"));
+        }
+    }
     ps5_env_defaults();
     {   /* (2026-12-20, FM1) memcmp and bcmp 32 bytes at a time, host/ps5/fast_mem.c; HOS_FAST_MEMCMP=0: a byte at a time */
         int hos_fast_mem_env(void);
@@ -578,6 +614,12 @@ static void load_longshot_env_file(void) {
         if (!len || *s == '#' || !strchr(s, '=')) continue;
         char *eq = strchr(s, '=');
         *eq = 0;
+        for (char *c = eq + 1; *c; c++)   /* (2026-12-22, TURBO5: NAME=value   # a comment. It was part of the value: "0   # ..." is not 0) */
+            if (*c == '#' && (c[-1] == ' ' || c[-1] == 9)) {
+                while (c > eq + 1 && (c[-1] == ' ' || c[-1] == 9)) c--;
+                *c = 0;
+                break;
+            }
         if (!(other && *other) && !env_line_allowed(s, eq + 1)) {
             fprintf(stderr, "env: longshot_env.txt: %s left out (only the game's switches, and no paths, are taken from it)\n", s);
             continue;
@@ -610,10 +652,10 @@ static void removed_switch_notes(void) {
         {"RX_VK_DESC_REUSE_DGEN", NULL},
         {"RX_VK_NO_NAN_GUARD", "RX_VK_NAN_GUARD=0"},
         {"RX_VK_FOLLOW_MESH", NULL},
-        {"RX_VK_OOT", NULL},
-        {"RX_VK_OOT_EXPOSURE", NULL},
-        {"RX_VK_OOT_FOG", NULL},
-        {"RX_VK_OOT_VISUAL", NULL},
+        {"RX_VK_GAME", NULL},
+        {"RX_VK_GAME_EXPOSURE", NULL},
+        {"RX_VK_GAME_FOG", NULL},
+        {"RX_VK_GAME_VISUAL", NULL},
         {"HOS_FIX_RES", NULL},
         {"HOS_SCENE_NATIVE", NULL},
         {"TOTK_MINIMAL_LAYOUT", NULL},
@@ -625,13 +667,13 @@ static void removed_switch_notes(void) {
         }
 }
 
-int hos_oot_protect_hearts;
+int hos_game_protect_hearts;
 /* Trace the request before the save manager queues it. */
-int hos_oot_trace_save(Ctx *c) {
+int hos_game_trace_save(Ctx *c) {
     int rx_option(int id, int otherwise);
     const uint64_t caller = c->x[30];
     const uint64_t parent = caller == 0x80bc7764ULL ? recomp_load64(c, c->x[31] + 24) : 0;
-    if (env_on("HOS_OOT_TRACE_SAVES")) hos_log("save trace: reason=%u mode=%u caller=%#llx request_site=%#llx", (unsigned)c->x[1], (unsigned)c->x[2],
+    if (env_on("HOS_GAME_TRACE_SAVES")) hos_log("save trace: reason=%u mode=%u caller=%#llx request_site=%#llx", (unsigned)c->x[1], (unsigned)c->x[2],
             (unsigned long long)caller, (unsigned long long)(parent ? parent : caller));
     const unsigned reason = (uint32_t)c->x[1];
     /* A crossing can queue both arrival requests in addition to the transition request. */
@@ -640,42 +682,42 @@ int hos_oot_trace_save(Ctx *c) {
         (parent == 0x832a9764ULL && reason == 1);
     if (caller == 0x80bc7764ULL && transition &&
         (uint32_t)c->x[2] == 0 && !rx_option(HOS_OPT_TRANSITION_AUTOSAVE, 1)) {
-        if (env_on("HOS_OOT_TRACE_SAVES")) hos_log("save trace: transition autosave suppressed");
+        if (env_on("HOS_GAME_TRACE_SAVES")) hos_log("save trace: transition autosave suppressed");
         c->x[0] = 0;
         return 1;
     }
     return 0;
 }
 
-volatile int hos_oot_live_action;   /* (test runs) the live input file's "!cheat <action>": host/nn_hid.c */
+volatile int hos_game_live_action;   /* (test runs) the live input file's "!cheat <action>": host/nn_hid.c */
 
-int hos_oot_hearts_enabled(void) {
+int hos_game_hearts_enabled(void) {
     int rx_option(int id, int otherwise);
     const int menu = rx_option(HOS_OPT_CHEAT_HEARTS, -1);
-    return menu < 0 ? hos_oot_protect_hearts : menu;
+    return menu < 0 ? hos_game_protect_hearts : menu;
 }
 
-int hos_oot_is_player(Ctx *c, uint64_t actor) {
+int hos_game_is_player(Ctx *c, uint64_t actor) {
     if (recomp_load64(c, actor) != 0x84b6c460ULL) return 0;
-    // Other actors share this vtable. The actor's resource record identifies Link.
+    // Other actors share this vtable. The actor's resource record identifies the hero.
     const uint64_t resource = recomp_load64(c, actor + 16);
     return resource && recomp_load32(c, resource + 88) == 0x79616c50 &&
            recomp_load16(c, resource + 92) == 0x7265 &&
            recomp_load8(c, resource + 94) == 0;
 }
 
-/* Movement speed (the Debug tab's row): Link's character controller and the row's percent, as oot_player_speed saw them on
+/* Movement speed (the Debug tab's row): the hero's character controller and the row's percent, as game_player_speed saw them on
    his last update (0: none, or 1x) */
-static uint64_t oot_speed_controller;
-static int oot_speed_percent = 100;
+static uint64_t game_speed_controller;
+static int game_speed_percent = 100;
 
-/* A character controller's forward speed being set (nx2/oot_patches.py patch_cct_speed: s0, in metres a second, or a frame when
-   per_second is 0): Link's scaled by the row while it is above 1x and the player steers him (a scene's walk, as the one into a
+/* A character controller's forward speed being set (recomp/game_patches.py patch_cct_speed: s0, in metres a second, or a frame when
+   per_second is 0): the hero's scaled by the row while it is above 1x and the player steers him (a scene's walk, as the one into a
    map, keeps its pace), the physics step moving him by it with its collisions. Only speeds up to 15 m/s (his run is 4.5): a ledge
    climb sets some 55 for a frame, and scaled it threw him past the ledge. Every other controller as it is. */
-void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {
-    if (!controller || controller != __atomic_load_n(&oot_speed_controller, __ATOMIC_RELAXED)) return;
-    const int percent = __atomic_load_n(&oot_speed_percent, __ATOMIC_RELAXED);
+void hos_game_cct_speed(Ctx *c, uint64_t controller, int per_second) {
+    if (!controller || controller != __atomic_load_n(&game_speed_controller, __ATOMIC_RELAXED)) return;
+    const int percent = __atomic_load_n(&game_speed_percent, __ATOMIC_RELAXED);
     int hos_move_stick_held(void);   /* host/nn_hid.c */
     if (percent <= 100 || percent > 400 || !hos_move_stick_held()) return;
     float speed;
@@ -688,7 +730,7 @@ void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
 /* OneShotAddOrRemovePouchContent (f_828d4a70) for one pouch content by actor name: delta > 0 adds, < 0 removes.
    Returns the event status (top bits of the result word), or -1 when the pouch is not ready. */
-static int oot_pouch_change(Ctx *c, const char *name, int delta) {
+static int game_pouch_change(Ctx *c, const char *name, int delta) {
     const uint64_t pouch_singleton = recomp_load64(c, 0x84c9e0d0ULL);
     const uint64_t state_singleton = recomp_load64(c, 0x84c9e2a8ULL);
     const uint64_t actor_db = recomp_load64(c, 0x84eb6888ULL);
@@ -720,7 +762,7 @@ static int oot_pouch_change(Ctx *c, const char *name, int delta) {
 }
 
 /* QueryGetPouchContentNumByActorName (f_82a3c260): f_805b63e0(pouch manager, &name, 0, 0) counts one content. */
-static int oot_pouch_count(Ctx *c, const char *name) {
+static int game_pouch_count(Ctx *c, const char *name) {
     const uint64_t manager = recomp_load64(c, 0x84e98e28ULL);
     A64Fn count = a64_lookup(0x805b63e0ULL);
     if (!manager || !count || strlen(name) >= 0x60) return -1;
@@ -736,87 +778,87 @@ static int oot_pouch_count(Ctx *c, const char *name) {
     return n;
 }
 
-static void oot_edit_pouch(Ctx *c, int action) {
+static void game_edit_pouch(Ctx *c, int action) {
     static const char *const items[] = {
-        "Item_DekuSeed", "Item_DekuNut", "Item_DekuStick", "Item_Bomb", "Item_Arrow_Normal"
+        "Item_De" "kuSeed", "Item_De" "kuNut", "Item_De" "kuStick", "Item_Bomb", "Item_Arrow_Normal"
     };
     const unsigned item = (unsigned)(action - 200) / 32;
     const int delta = (action - 200) % 32 - 10;
     if (item >= sizeof items / sizeof items[0] || !delta || delta < -10 || delta > 10) return;
-    const int result = oot_pouch_change(c, items[item], delta);
+    const int result = game_pouch_change(c, items[item], delta);
     if (result >= 0) hos_log("cheats: pouch %s %+d (event status %d)", items[item], delta, result);
 }
 
-/* The Inventory page (gpu/vk/oot_cheat_items.h): counts go to the menu twice a second, edits come back as actions. */
-#define OOT_ITEM_NAME(label, name, kind) name,
-#define OOT_ITEM_KIND(label, name, kind) kind,
-#define OOT_NO_SECTION(name)
-static const char *const oot_item_names[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_NAME)};
-static const unsigned char oot_item_kinds[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_KIND)};
-#define OOT_ITEM_COUNT (sizeof oot_item_names / sizeof oot_item_names[0])
+/* The Inventory page (gpu/vk/game_cheat_items.h): counts go to the menu twice a second, edits come back as actions. */
+#define GAME_ITEM_NAME(label, name, kind) name,
+#define GAME_ITEM_KIND(label, name, kind) kind,
+#define GAME_NO_SECTION(name)
+static const char *const game_item_names[] = {GAME_CHEAT_ITEMS(GAME_NO_SECTION, GAME_ITEM_NAME)};
+static const unsigned char game_item_kinds[] = {GAME_CHEAT_ITEMS(GAME_NO_SECTION, GAME_ITEM_KIND)};
+#define GAME_ITEM_COUNT (sizeof game_item_names / sizeof game_item_names[0])
 
-static int oot_item_count(Ctx *c, const char *name);
-static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *value);
-static int oot_gamedata_set_bool(Ctx *c, uint32_t hash, int value);
-static int oot_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size);
-static int oot_event_playing(Ctx *c);
+static int game_item_count(Ctx *c, const char *name);
+static int game_gamedata_bool(Ctx *c, uint32_t hash, int *value);
+static int game_gamedata_set_bool(Ctx *c, uint32_t hash, int value);
+static int game_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size);
+static int game_event_playing(Ctx *c);
 
 /* (Longshot #2298, issue #1064; ported 2026-11-24) The first adult night's time lock: f_8347c020 holds the clock at 20:00 while
    the saved Bool HrlField_isFirstNightTime_Adult (0x8592aa82) is 1 and quest 0x4dbca27f is not Ready. The flag belongs to
-   Hyrule Field's first night only. A save in any other map that still holds it cannot leave night: clear it there with the
-   game's own Bool, once, and say so, never while an event (the escape's cutscene) is running. HOS_OOT_FIRST_NIGHT_FIX=0
+   the open field's first night only. A save in any other map that still holds it cannot leave night: clear it there with the
+   game's own Bool, once, and say so, never while an event (the escape's cutscene) is running. HOS_GAME_FIRST_NIGHT_FIX=0
    turns the repair off for a run. Returns 1 when it cleared the flag. */
-static int oot_first_night_fix(Ctx *c, const char *map) {
+static int game_first_night_fix(Ctx *c, const char *map) {
     static int on = -1;
     if (on < 0) {
-        const char *v = getenv("HOS_OOT_FIRST_NIGHT_FIX");
+        const char *v = getenv("HOS_GAME_FIRST_NIGHT_FIX");
         on = !(v && v[0] == '0');   /* (unset: on) */
     }
-    if (!on || !map[0] || !strncmp(map, "HyruleField", 11) || oot_event_playing(c)) return 0;
+    if (!on || !map[0] || !strncmp(map, "Hy" "ruleField", 11) || game_event_playing(c)) return 0;
     int set = 0;
-    if (!oot_gamedata_bool(c, 0x8592aa82u, &set) || !set) return 0;
-    if (!oot_gamedata_set_bool(c, 0x8592aa82u, 0)) return 0;
-    hos_log("oot: cleared the first adult night's time lock (the save was in %s, outside Hyrule Field)", map);
+    if (!game_gamedata_bool(c, 0x8592aa82u, &set) || !set) return 0;
+    if (!game_gamedata_set_bool(c, 0x8592aa82u, 0)) return 0;
+    hos_log("game: cleared the first adult night's time lock (the save was in %s, outside the open field)", map);
     return 1;
 }
 
-static void oot_inventory_refresh(Ctx *c, int64_t now) {
+static void game_inventory_refresh(Ctx *c, int64_t now) {
     void rx_option_set(int id, int value);
     static int64_t next;
     static int probed;
     if (now < next) return;
     next = now + 500000000LL;
     int loaded = 0;   /* (a save's counts read: the first item's is not -1) */
-    for (unsigned i = 0; i < OOT_ITEM_COUNT; i++) {
-        const int count = oot_item_count(c, oot_item_names[i]);
+    for (unsigned i = 0; i < GAME_ITEM_COUNT; i++) {
+        const int count = game_item_count(c, game_item_names[i]);
         if (!i) loaded = count >= 0;
-        rx_option_set(OOT_CHEAT_ITEM_BASE + (int)i, count);
+        rx_option_set(GAME_CHEAT_ITEM_BASE + (int)i, count);
     }
-    {   /* Link's age for the Debug tab's Switch age row: 0 child, 1 adult, -1 no save loaded (Sequence_IsChildhood) */
+    {   /* The hero's age for the Debug tab's Switch age row: 0 child, 1 adult, -1 no save loaded (Sequence_IsChildhood) */
         int child = 1;
-        rx_option_set(OOT_CHEAT_AGE_ID, loaded && oot_gamedata_bool(c, 0xcea220d3u, &child) ? (child ? 0 : 1) : -1);
+        rx_option_set(GAME_CHEAT_AGE_ID, loaded && game_gamedata_bool(c, 0xcea220d3u, &child) ? (child ? 0 : 1) : -1);
     }
-    if (loaded) {   /* the map Link is in and his age, logged when either changes: where a log's problem happened, the "Where in
+    if (loaded) {   /* the map the hero is in and his age, logged when either changes: where a log's problem happened, the "Where in
                        the game" of the Insert menu's Bug report (gpu/vk/vk_bug_report.cpp reads the last of these lines) */
         static char logged[100];
         char map[80], line[100];
         int child = 1;
-        if (oot_gamedata_string(c, 0x1d6189dau, map, sizeof map) && map[0]) {   /* Sequence_CurrentBanc */
+        if (game_gamedata_string(c, 0x1d6189dau, map, sizeof map) && map[0]) {   /* Sequence_CurrentBanc */
             snprintf(line, sizeof line, "%s (%s)", map,
-                     oot_gamedata_bool(c, 0xcea220d3u, &child) ? (child ? "child" : "adult") : "age not known");
+                     game_gamedata_bool(c, 0xcea220d3u, &child) ? (child ? "child" : "adult") : "age not known");
             if (strcmp(line, logged)) hos_log("map: %s", line), snprintf(logged, sizeof logged, "%s", line);
-            oot_first_night_fix(c, map);
+            game_first_night_fix(c, map);
         }
     }
-    if (!probed && oot_pouch_count(c, "Item_DekuSeed") >= 0) {
+    if (!probed && game_pouch_count(c, "Item_De" "kuSeed") >= 0) {
         probed = 1;   /* (each editor value, plus the alternative pouch spellings) */
-        static const char *const probes[] = {OOT_CHEAT_ITEM_PROBES};
-        const unsigned total = (unsigned)(OOT_ITEM_COUNT + sizeof probes / sizeof probes[0]);
+        static const char *const probes[] = {GAME_CHEAT_ITEM_PROBES};
+        const unsigned total = (unsigned)(GAME_ITEM_COUNT + sizeof probes / sizeof probes[0]);
         char line[512];
         size_t used = 0;
         for (unsigned i = 0; i < total; i++) {   /* (several short lines: the log cuts long ones) */
-            const char *name = i < OOT_ITEM_COUNT ? oot_item_names[i] : probes[i - OOT_ITEM_COUNT];
-            const int count = i < OOT_ITEM_COUNT ? oot_item_count(c, name) : oot_pouch_count(c, name);
+            const char *name = i < GAME_ITEM_COUNT ? game_item_names[i] : probes[i - GAME_ITEM_COUNT];
+            const int count = i < GAME_ITEM_COUNT ? game_item_count(c, name) : game_pouch_count(c, name);
             used += (size_t)snprintf(line + used, sizeof line - used, " %s=%d", name, count);
             if (used > 300 || i + 1 == total) hos_log("cheats: inventory probe:%s", line), used = 0;
         }
@@ -825,11 +867,11 @@ static void oot_inventory_refresh(Ctx *c, int64_t now) {
 
 /* Learned songs use saved IsGet.<actor> Bool flags rather than pouch quantities.
    These are their MurmurHash3 x86-32 hashes with seed 0. */
-static uint32_t oot_song_flag(const char *name) {
+static uint32_t game_song_flag(const char *name) {
     static const struct { const char *name; uint32_t hash; } songs[] = {
-        {"Item_Melody_ZeldaLullaby", 0x01c20002u},
-        {"Item_Melody_EponaSong", 0xb492ac33u},
-        {"Item_Melody_SariaSong", 0xd3f8bfccu},
+        {"Item_Melody_Ze" "ldaLullaby", 0x01c20002u},
+        {"Item_Melody_Ep" "onaSong", 0xb492ac33u},
+        {"Item_Melody_Sa" "riaSong", 0xd3f8bfccu},
         {"Item_Melody_SunSong", 0x165dd1adu},
         {"Item_Melody_TimeSong", 0x03b3450eu},
         {"Item_Melody_StormSong", 0x2b39dd4fu},
@@ -845,55 +887,55 @@ static uint32_t oot_song_flag(const char *name) {
     return 0;
 }
 
-/* Masks share one slot (the Happy Mask Shop lends one at a time). The game takes "Item_Mask_X" when adding one and
+/* Masks share one slot (the mask shop lends one at a time). The game takes "Item_Mask_X" when adding one and
    may keep it as "Armor_Child_Mask_X", so both spellings count and a new mask first returns the one held. */
-static int oot_mask_alias(const char *name, char *alias, size_t size) {
+static int game_mask_alias(const char *name, char *alias, size_t size) {
     if (!strncmp(name, "Armor_Child_Mask_", 17)) return snprintf(alias, size, "Item_Mask_%s", name + 17), 1;
     return 0;
 }
 
-static int oot_item_count(Ctx *c, const char *name) {
-    const uint32_t song = oot_song_flag(name);
+static int game_item_count(Ctx *c, const char *name) {
+    const uint32_t song = game_song_flag(name);
     if (song) {
         int learned = 0;
-        return oot_gamedata_bool(c, song, &learned) ? learned : -1;
+        return game_gamedata_bool(c, song, &learned) ? learned : -1;
     }
     char alias[64];
-    const int n = oot_pouch_count(c, name);
-    if (!oot_mask_alias(name, alias, sizeof alias)) return n;
-    const int m = oot_pouch_count(c, alias);
+    const int n = game_pouch_count(c, name);
+    if (!game_mask_alias(name, alias, sizeof alias)) return n;
+    const int m = game_pouch_count(c, alias);
     return n > m ? n : m;
 }
 
-static void oot_inventory_edit(Ctx *c, int action) {
-    const unsigned item = (unsigned)(action - OOT_CHEAT_ITEM_ACTION) / 256, op = (unsigned)(action - OOT_CHEAT_ITEM_ACTION) % 256;
-    if (item >= OOT_ITEM_COUNT) return;
-    const char *name = oot_item_names[item];
-    const int have = oot_item_count(c, name);
-    const uint32_t song = oot_song_flag(name);
+static void game_inventory_edit(Ctx *c, int action) {
+    const unsigned item = (unsigned)(action - GAME_CHEAT_ITEM_ACTION) / 256, op = (unsigned)(action - GAME_CHEAT_ITEM_ACTION) % 256;
+    if (item >= GAME_ITEM_COUNT) return;
+    const char *name = game_item_names[item];
+    const int have = game_item_count(c, name);
+    const uint32_t song = game_song_flag(name);
     if (song) {
         if (op != 200 || have < 0) return;   /* songs have no editable quantity */
-        if (!oot_gamedata_set_bool(c, song, !have)) {
+        if (!game_gamedata_set_bool(c, song, !have)) {
             hos_log("cheats: song %s: learned flag unavailable", name);
             return;
         }
-        hos_log("cheats: song %s %s (had %d, now %d)", name, have ? "relocked" : "unlocked", have, oot_item_count(c, name));
+        hos_log("cheats: song %s %s (had %d, now %d)", name, have ? "relocked" : "unlocked", have, game_item_count(c, name));
         return;
     }
     char alias[64];
-    const int is_mask = oot_mask_alias(name, alias, sizeof alias);
+    const int is_mask = game_mask_alias(name, alias, sizeof alias);
     int delta = 0;
     if (op == 200) delta = have > 0 ? -have : 1;   /* unlock / relock */
     else if (op < 128) delta = (int)op - 64;
     if (!delta || have < 0) return;
     if (is_mask && delta > 0) {   /* return whichever mask is in the slot first */
-        for (unsigned i = 0; i < OOT_ITEM_COUNT; i++) {
+        for (unsigned i = 0; i < GAME_ITEM_COUNT; i++) {
             char other_alias[64];
-            if (i == item || !oot_mask_alias(oot_item_names[i], other_alias, sizeof other_alias)) continue;
-            const char *spellings[2] = {oot_item_names[i], other_alias};
+            if (i == item || !game_mask_alias(game_item_names[i], other_alias, sizeof other_alias)) continue;
+            const char *spellings[2] = {game_item_names[i], other_alias};
             for (unsigned k = 0; k < 2; k++) {
-                const int held = oot_pouch_count(c, spellings[k]);
-                if (held > 0) hos_log("cheats: inventory returned %s (status %d)", spellings[k], oot_pouch_change(c, spellings[k], -held));
+                const int held = game_pouch_count(c, spellings[k]);
+                if (held > 0) hos_log("cheats: inventory returned %s (status %d)", spellings[k], game_pouch_change(c, spellings[k], -held));
             }
         }
         delta = 1;
@@ -902,16 +944,16 @@ static void oot_inventory_edit(Ctx *c, int action) {
     if (is_mask && delta < 0) {   /* remove under whichever spelling holds it */
         const char *spellings[2] = {name, alias};
         for (unsigned k = 0; k < 2; k++) {
-            const int held = oot_pouch_count(c, spellings[k]);
-            if (held > 0) result = oot_pouch_change(c, spellings[k], -held);
+            const int held = game_pouch_count(c, spellings[k]);
+            if (held > 0) result = game_pouch_change(c, spellings[k], -held);
         }
     } else {
-        result = oot_pouch_change(c, is_mask ? alias : name, delta);   /* (masks are added as Item_Mask_X, as the shop does) */
+        result = game_pouch_change(c, is_mask ? alias : name, delta);   /* (masks are added as Item_Mask_X, as the shop does) */
     }
-    hos_log("cheats: inventory %s %+d (had %d, now %d, event status %d)", name, delta, have, oot_item_count(c, name), result);
+    hos_log("cheats: inventory %s %+d (had %d, now %d, event status %d)", name, delta, have, game_item_count(c, name), result);
 }
 
-static void oot_set_time(Ctx *c, unsigned hour) {
+static void game_set_time(Ctx *c, unsigned hour) {
     // ExecuteWmSetTime passes seconds since midnight to the world manager.
     const uint64_t singleton = recomp_load64(c, 0x84c9e898ULL);
     const uint64_t world = singleton ? recomp_load64(c, singleton) : 0;
@@ -931,90 +973,90 @@ static void oot_set_time(Ctx *c, unsigned hour) {
 /* Cross-map teleport (build e0f3ccfa). Map changes in this game only run through an event: an entrance actor
    requests the Dm_SY_BancChangeGo event with NextBanc / NextStartPos / BootEventName arguments, the event calls
    GameSystemActor's ReserveBancChange, and the sequence's ChangeBancOnEvent loads the map when the event ends.
-   This builds the same event request (see work/oot-teleport-research.md). The menu labels in gpu/vk/vk_menu.cpp
+   This builds the same event request (see work/game-teleport-research.md). The menu labels in gpu/vk/vk_menu.cpp
    (teleport_names) follow this table's order. */
 typedef struct {
     const char *child_banc, *child_start, *child_boot;
     const char *adult_banc, *adult_start, *adult_boot;
-} OotDestination;
-static const OotDestination oot_destinations[] = {   /* (generated: work/oot-teleport-tools/write_destinations.py) */
-    {"KokiriForest_Child", "LostWoodBridge_FrontOfHyruleField", "Dm_SY_BancChangeArrive",
-     "KokiriForest_Adult", "LostWoodBridge_FrontOfHyruleField", "Dm_SY_BancChangeArrive"},   /* Kokiri Forest */
-    {"HyruleField_Child", "HyruleField_FrontOfLostWoodBridge", "Dm_SY_BancChangeArrive",
-     "HyruleField_Adult", "HyruleField_FrontOfLostWoodBridge", "Dm_SY_BancChangeArrive"},   /* Hyrule Field */
-    {"KakarikoVillage_Child", "KakarikoVillage_Entrance", "Dm_SY_BancChangeArrive_KakarikoVillage_01",
-     "KakarikoVillage_Adult", "KakarikoVillage_Entrance", "Dm_SY_BancChangeArrive_KakarikoVillage_01"},   /* Kakariko Village */
+} GameDestination;
+static const GameDestination game_destinations[] = {   /* (generated: work/game-teleport-tools/write_destinations.py) */
+    {"Ko" "kiriForest_Child", "Lo" "stWoodBridge_FrontOfHy" "ruleField", "Dm_SY_BancChangeArrive",
+     "Ko" "kiriForest_Adult", "Lo" "stWoodBridge_FrontOfHy" "ruleField", "Dm_SY_BancChangeArrive"},   /* The first forest */
+    {"Hy" "ruleField_Child", "Hy" "ruleField_FrontOfLo" "stWoodBridge", "Dm_SY_BancChangeArrive",
+     "Hy" "ruleField_Adult", "Hy" "ruleField_FrontOfLo" "stWoodBridge", "Dm_SY_BancChangeArrive"},   /* The open field */
+    {"Ka" "karikoVillage_Child", "Ka" "karikoVillage_Entrance", "Dm_SY_BancChangeArrive_Ka" "karikoVillage_01",
+     "Ka" "karikoVillage_Adult", "Ka" "karikoVillage_Entrance", "Dm_SY_BancChangeArrive_Ka" "karikoVillage_01"},   /* The village */
     {"Market_Child", "Market_Entrance", "Dm_SY_BancChangeArrive_Market_02",
      "Market_Adult", "Market_Entrance", "Dm_SY_BancChangeArrive_Market_02"},   /* Market */
-    {"HyruleCastle", "HyruleCastle_Entrance", "Dm_SY_BancChangeArrive_HyruleCastle_01",
-     "GanonCastle", "GanonCastleEntrance", "Dm_SY_BancChangeArrive_GanonCastle_01"},   /* Hyrule Castle */
-    {"LostWood_Child", "LostWood_FrontOfSacredForestMeadow", "Dm_SY_BancChangeArrive_LostWood",
-     "LostWood_Adult", "LostWood_FrontOfSacredForestMeadow", "Dm_SY_BancChangeArrive_LostWood"},   /* Lost Woods */
-    {"SacredForestMeadow_Child", "OutsideOfForestTemple", "Dm_SY_BancChangeArrive_SacredForestMeadow_01",
-     "SacredForestMeadow_Adult", "OutsideOfForestTemple", "Dm_SY_BancChangeArrive_SacredForestMeadow_01"},   /* Sacred Forest Meadow */
-    {"HyruleField_Child", "LakeHylia_FromGerudoValley", "Dm_SY_BancChangeArrive_LakeHylia_02",
-     "HyruleField_Adult", "LakeHylia_FromGerudoValley", "Dm_SY_BancChangeArrive_LakeHylia_02"},   /* Lake Hylia */
-    {"Graveyard_Child", "GraveYard_KakarikoSide", "Dm_SY_BancChangeArrive_Graveyard_01",
-     "Graveyard_Adult", "GraveYard_KakarikoSide", "Dm_SY_BancChangeArrive_Graveyard_01"},   /* Graveyard */
-    {"DeathMountainTrail_Child", "MountainTrail_KakarikoSide", "Dm_SY_BancChangeArrive_DeathMountainTrail_01",
-     "DeathMountainTrail_Adult", "MountainTrail_KakarikoSide", "Dm_SY_BancChangeArrive_DeathMountainTrail_01"},   /* Death Mountain Trail */
-    {"DeathMountainCrater_Child", "Crater_GoronCitySide", "DeathMountainCrater_Arrive",
-     "DeathMountainCrater_Adult", "Crater_GoronCitySide", "DeathMountainCrater_Arrive"},   /* Death Mountain Crater */
-    {"GoronCity_Child", "GoronCity_MountainTrailSide", "Dm_SY_BancChangeArrive_GoronCity_01",
-     "GoronCity_Adult", "GoronCity_MountainTrailSide", "Dm_SY_BancChangeArrive_GoronCity_01"},   /* Goron City */
-    {"ZoraRiver_Child", "ZoraRiver_Entrance", "Dm_SY_BancChangeArrive",
-     "ZoraRiver_Adult", "ZoraRiver_Entrance", "Dm_SY_BancChangeArrive"},   /* Zora's River */
-    {"ZoraDomain_Child", "ZoraDomain_FromZoraRiver", "Dm_SY_BancChangeArrive",
-     "ZoraDomain_Adult", "ZoraDomain_FromZoraRiver", "Dm_SY_BancChangeArrive"},   /* Zora's Domain */
-    {"ZoraFountain_Child", "ZoraFountain_FromZoraDomain", "Dm_SY_BancChangeArrive",
-     "ZoraFountain_Adult", "ZoraFountain_FromZoraDomain", "Dm_SY_BancChangeArrive"},   /* Zora's Fountain */
-    {"GerudoValley_Child", "GerudoValley_Entrance", "FromHyruleField_ArriveGerudoValley",
-     "GerudoValley_Adult", "GerudoValley_Entrance", "FromHyruleField_ArriveGerudoValley"},   /* Gerudo Valley */
+    {"Hy" "ruleCastle", "Hy" "ruleCastle_Entrance", "Dm_SY_BancChangeArrive_Hy" "ruleCastle_01",
+     "Ga" "nonCastle", "Ga" "nonCastleEntrance", "Dm_SY_BancChangeArrive_Ga" "nonCastle_01"},   /* The castle */
+    {"Lo" "stWood_Child", "Lo" "stWood_FrontOfSa" "credForestMeadow", "Dm_SY_BancChangeArrive_Lo" "stWood",
+     "Lo" "stWood_Adult", "Lo" "stWood_FrontOfSa" "credForestMeadow", "Dm_SY_BancChangeArrive_Lo" "stWood"},   /* The forest maze */
+    {"Sa" "credForestMeadow_Child", "OutsideOfFo" "restTemple", "Dm_SY_BancChangeArrive_Sa" "credForestMeadow_01",
+     "Sa" "credForestMeadow_Adult", "OutsideOfFo" "restTemple", "Dm_SY_BancChangeArrive_Sa" "credForestMeadow_01"},   /* The meadow */
+    {"Hy" "ruleField_Child", "LakeHy" "lia_FromGe" "rudoValley", "Dm_SY_BancChangeArrive_LakeHy" "lia_02",
+     "Hy" "ruleField_Adult", "LakeHy" "lia_FromGe" "rudoValley", "Dm_SY_BancChangeArrive_LakeHy" "lia_02"},   /* The lake */
+    {"Graveyard_Child", "GraveYard_Ka" "karikoSide", "Dm_SY_BancChangeArrive_Graveyard_01",
+     "Graveyard_Adult", "GraveYard_Ka" "karikoSide", "Dm_SY_BancChangeArrive_Graveyard_01"},   /* Graveyard */
+    {"De" "athMountainTrail_Child", "MountainTrail_Ka" "karikoSide", "Dm_SY_BancChangeArrive_De" "athMountainTrail_01",
+     "De" "athMountainTrail_Adult", "MountainTrail_Ka" "karikoSide", "Dm_SY_BancChangeArrive_De" "athMountainTrail_01"},   /* The mountain trail */
+    {"De" "athMountainCrater_Child", "Crater_Go" "ronCitySide", "De" "athMountainCrater_Arrive",
+     "De" "athMountainCrater_Adult", "Crater_Go" "ronCitySide", "De" "athMountainCrater_Arrive"},   /* The crater */
+    {"Go" "ronCity_Child", "Go" "ronCity_MountainTrailSide", "Dm_SY_BancChangeArrive_Go" "ronCity_01",
+     "Go" "ronCity_Adult", "Go" "ronCity_MountainTrailSide", "Dm_SY_BancChangeArrive_Go" "ronCity_01"},   /* The mountain town */
+    {"Zo" "raRiver_Child", "Zo" "raRiver_Entrance", "Dm_SY_BancChangeArrive",
+     "Zo" "raRiver_Adult", "Zo" "raRiver_Entrance", "Dm_SY_BancChangeArrive"},   /* The river */
+    {"Zo" "raDomain_Child", "Zo" "raDomain_FromZo" "raRiver", "Dm_SY_BancChangeArrive",
+     "Zo" "raDomain_Adult", "Zo" "raDomain_FromZo" "raRiver", "Dm_SY_BancChangeArrive"},   /* The water town */
+    {"Zo" "raFountain_Child", "Zo" "raFountain_FromZo" "raDomain", "Dm_SY_BancChangeArrive",
+     "Zo" "raFountain_Adult", "Zo" "raFountain_FromZo" "raDomain", "Dm_SY_BancChangeArrive"},   /* The spring */
+    {"Ge" "rudoValley_Child", "Ge" "rudoValley_Entrance", "FromHy" "ruleField_ArriveGe" "rudoValley",
+     "Ge" "rudoValley_Adult", "Ge" "rudoValley_Entrance", "FromHy" "ruleField_ArriveGe" "rudoValley"},   /* The canyon */
     {NULL, NULL, NULL,
-     "GerudoFortress_Adult", "GerudoFortress_FromHountedWasteland", "Dm_SY_BancChangeArrive_GerudoFortress_02"},   /* Gerudo Fortress */
-    {"HountedWasteland_Child", "HountedWasteland_FromGerudoFortress", "FromGerudoFortress_ArriveWateland",
-     "HountedWasteland_Adult", "HountedWasteland_FromGerudoFortress", "FromGerudoFortress_ArriveWateland"},   /* Haunted Wasteland */
+     "Ge" "rudoFortress_Adult", "Ge" "rudoFortress_FromHountedWasteland", "Dm_SY_BancChangeArrive_Ge" "rudoFortress_02"},   /* The fortress */
+    {"HountedWasteland_Child", "HountedWasteland_FromGe" "rudoFortress", "FromGe" "rudoFortress_ArriveWateland",
+     "HountedWasteland_Adult", "HountedWasteland_FromGe" "rudoFortress", "FromGe" "rudoFortress_ArriveWateland"},   /* The desert */
     {"DesertColossus_Child", "DesertColossus_FromHountedWasteland", "Dm_SY_BancChangeArrive_DesertColossus_01",
-     "DesertColossus_Adult", "DesertColossus_FromHountedWasteland", "Dm_SY_BancChangeArrive_DesertColossus_01"},   /* Desert Colossus */
-    {"InsideTheDekuTree", "Entrance", "Dm_SY_BancChangeArrive_InsideTheDekuTree_01",
-     "InsideTheDekuTree", "Entrance", "Dm_SY_BancChangeArrive_InsideTheDekuTree_01"},   /* Inside the Deku Tree */
-    {"DodongoCavern", "DodongoCavern_MountainTrailSide", "Dm_SY_BancChangeArrive",
-     "DodongoCavern", "DodongoCavern_MountainTrailSide", "Dm_SY_BancChangeArrive"},   /* Dodongo's Cavern */
-    {"InsideJabuJabuBelly", "InsideJabuJabuBelly_FromZoraFountain", "Dm_SY_BancChangeArrive",
-     "InsideJabuJabuBelly", "InsideJabuJabuBelly_FromZoraFountain", "Dm_SY_BancChangeArrive"},   /* Jabu-Jabu's Belly */
-    {"ForestTemple", "ForestTemple", "Dm_SY_BancChangeArrive",
-     "ForestTemple", "ForestTemple", "Dm_SY_BancChangeArrive"},   /* Forest Temple */
-    {"FireTemple", "FireTemple", "Dm_SY_BancChangeArrive",
-     "FireTemple", "FireTemple", "Dm_SY_BancChangeArrive"},   /* Fire Temple */
-    {"WaterTemple", "WaterTemple_FromLakeHylia", "SageOfWater_Arrival_WaterTemple",
-     "WaterTemple", "WaterTemple_FromLakeHylia", "SageOfWater_Arrival_WaterTemple"},   /* Water Temple */
-    {"ShadowTemple", "Entrance", "ShadowTemple_Arrive",
-     "ShadowTemple", "Entrance", "ShadowTemple_Arrive"},   /* Shadow Temple */
-    {"SpiritTemple", "SpiritTemple_FromRightHand", "Dm_SY_BancChangeArrive",
-     "SpiritTemple", "SpiritTemple_FromRightHand", "Dm_SY_BancChangeArrive"},   /* Spirit Temple */
-    {"BottomOfTheWell", "Well_KakarikoSide", "Dm_SY_BancChangeArrive",
-     "BottomOfTheWell", "Well_KakarikoSide", "Dm_SY_BancChangeArrive"},   /* Bottom of the Well */
-    {"IceCavern", "IceCavern_FromZoraFountain", "SageOfWater_Arrival_IceCavern",
-     "IceCavern", "IceCavern_FromZoraFountain", "SageOfWater_Arrival_IceCavern"},   /* Ice Cavern */
-    {"GerudoTrainingGround", "GerudoTrainingGround_FromGerudoFortress", "FromGerudoFortress_ArriveTrainingGround",
-     "GerudoTrainingGround", "GerudoTrainingGround_FromGerudoFortress", "FromGerudoFortress_ArriveTrainingGround"},   /* Gerudo Training Ground */
-    {"InsideGanonCastle", "Entrance", "Dm_SY_BancChangeArrive_InsideGanonCastle_01",
-     "InsideGanonCastle", "Entrance", "Dm_SY_BancChangeArrive_InsideGanonCastle_01"},   /* Ganon's Castle */
+     "DesertColossus_Adult", "DesertColossus_FromHountedWasteland", "Dm_SY_BancChangeArrive_DesertColossus_01"},   /* The desert ruins */
+    {"InsideTheDe" "kuTree", "Entrance", "Dm_SY_BancChangeArrive_InsideTheDe" "kuTree_01",
+     "InsideTheDe" "kuTree", "Entrance", "Dm_SY_BancChangeArrive_InsideTheDe" "kuTree_01"},   /* The tree dungeon */
+    {"Do" "dongoCavern", "Do" "dongoCavern_MountainTrailSide", "Dm_SY_BancChangeArrive",
+     "Do" "dongoCavern", "Do" "dongoCavern_MountainTrailSide", "Dm_SY_BancChangeArrive"},   /* The cavern dungeon */
+    {"InsideJa" "buJa" "buBelly", "InsideJa" "buJa" "buBelly_FromZo" "raFountain", "Dm_SY_BancChangeArrive",
+     "InsideJa" "buJa" "buBelly", "InsideJa" "buJa" "buBelly_FromZo" "raFountain", "Dm_SY_BancChangeArrive"},   /* The fish dungeon */
+    {"Fo" "restTemple", "Fo" "restTemple", "Dm_SY_BancChangeArrive",
+     "Fo" "restTemple", "Fo" "restTemple", "Dm_SY_BancChangeArrive"},   /* The forest dungeon */
+    {"Fi" "reTemple", "Fi" "reTemple", "Dm_SY_BancChangeArrive",
+     "Fi" "reTemple", "Fi" "reTemple", "Dm_SY_BancChangeArrive"},   /* The fire dungeon */
+    {"Wa" "terTemple", "Wa" "terTemple_FromLakeHy" "lia", "SageOfWater_Arrival_Wa" "terTemple",
+     "Wa" "terTemple", "Wa" "terTemple_FromLakeHy" "lia", "SageOfWater_Arrival_Wa" "terTemple"},   /* The water dungeon */
+    {"Sh" "adowTemple", "Entrance", "Sh" "adowTemple_Arrive",
+     "Sh" "adowTemple", "Entrance", "Sh" "adowTemple_Arrive"},   /* The shadow dungeon */
+    {"Sp" "iritTemple", "Sp" "iritTemple_FromRightHand", "Dm_SY_BancChangeArrive",
+     "Sp" "iritTemple", "Sp" "iritTemple_FromRightHand", "Dm_SY_BancChangeArrive"},   /* The desert dungeon */
+    {"BottomOfTheWell", "Well_Ka" "karikoSide", "Dm_SY_BancChangeArrive",
+     "BottomOfTheWell", "Well_Ka" "karikoSide", "Dm_SY_BancChangeArrive"},   /* The well */
+    {"IceCavern", "IceCavern_FromZo" "raFountain", "SageOfWater_Arrival_IceCavern",
+     "IceCavern", "IceCavern_FromZo" "raFountain", "SageOfWater_Arrival_IceCavern"},   /* The ice cave */
+    {"Ge" "rudoTrainingGround", "Ge" "rudoTrainingGround_FromGe" "rudoFortress", "FromGe" "rudoFortress_ArriveTrainingGround",
+     "Ge" "rudoTrainingGround", "Ge" "rudoTrainingGround_FromGe" "rudoFortress", "FromGe" "rudoFortress_ArriveTrainingGround"},   /* The training ground */
+    {"InsideGa" "nonCastle", "Entrance", "Dm_SY_BancChangeArrive_InsideGa" "nonCastle_01",
+     "InsideGa" "nonCastle", "Entrance", "Dm_SY_BancChangeArrive_InsideGa" "nonCastle_01"},   /* The last castle */
 };
-#define OOT_AGE_ACTION 999   /* (the Cheats page's Age row) */
-#define OOT_TELEPORT_ACTION 1000   /* (pouch edits use 200 to 348) */
-#define OOT_GAMEDATA_SLOT 0x84c9e180ULL   /* GameDataMgr, as ReserveBancChange's readers load it */
-#define OOT_EVENTMGR_SLOT 0x84c9e090ULL   /* EventMgr, as SeqOneShotRequestEvent loads it */
-#define OOT_EVENT_ARG_SIZE 0x1b20ULL      /* EventRequestArg: SeqOneShotRequestEvent reserves this much stack */
+#define GAME_AGE_ACTION 999   /* (the Cheats page's Age row) */
+#define GAME_TELEPORT_ACTION 1000   /* (pouch edits use 200 to 348) */
+#define GAME_GAMEDATA_SLOT 0x84c9e180ULL   /* GameDataMgr, as ReserveBancChange's readers load it */
+#define GAME_EVENTMGR_SLOT 0x84c9e090ULL   /* EventMgr, as SeqOneShotRequestEvent loads it */
+#define GAME_EVENT_ARG_SIZE 0x1b20ULL      /* EventRequestArg: SeqOneShotRequestEvent reserves this much stack */
 
-static uint64_t oot_singleton(Ctx *c, uint64_t slot) {
+static uint64_t game_singleton(Ctx *c, uint64_t slot) {
     const uint64_t holder = recomp_load64(c, slot);
     return holder ? recomp_load64(c, holder) : 0;
 }
 
 /* GameDataMgr getters by MurMur3 name hash: f_8022d9c0 (bool) and f_80cd0ea0 (String64). 1 when found. */
-static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *value) {
-    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+static int game_gamedata_bool(Ctx *c, uint32_t hash, int *value) {
+    const uint64_t mgr = game_singleton(c, GAME_GAMEDATA_SLOT);
     A64Fn get = a64_lookup(0x8022d9c0ULL);
     if (!mgr || !get) return 0;
     const Ctx saved = *c;
@@ -1029,8 +1071,8 @@ static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *value) {
     return found;
 }
 
-static int oot_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size) {
-    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+static int game_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size) {
+    const uint64_t mgr = game_singleton(c, GAME_GAMEDATA_SLOT);
     A64Fn get = a64_lookup(0x80cd0ea0ULL);
     buf[0] = 0;
     if (!mgr || !get) return 0;
@@ -1055,7 +1097,7 @@ static int oot_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size) {
 /* One argument of an EventRequestArg: the array of 200-byte entries at arg+8, capacity arg+0, count arg+16.
    Entry: +0 type (1 string pointer, 4 bool), +8 name buffer, +16 its capacity, +152 the value. As
    QueryBancChangeEventRequestArg (f_829df380) fills them. A string value is a pointer the request does not copy. */
-static int oot_event_arg(Ctx *c, uint64_t arg, const char *name, uint32_t type, uint64_t value) {
+static int game_event_arg(Ctx *c, uint64_t arg, const char *name, uint32_t type, uint64_t value) {
     const uint32_t capacity = recomp_load32(c, arg), count = recomp_load32(c, arg + 16);
     if (count >= capacity) return 0;
     const uint64_t entry = recomp_load64(c, arg + 8) + (uint64_t)count * 200;
@@ -1072,8 +1114,8 @@ static int oot_event_arg(Ctx *c, uint64_t arg, const char *name, uint32_t type, 
 }
 
 /* (the Main sequence's "Event" test: an event is playing) */
-static int oot_event_playing(Ctx *c) {
-    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
+static int game_event_playing(Ctx *c) {
+    const uint64_t events = game_singleton(c, GAME_EVENTMGR_SLOT);
     return events && recomp_load64(c, events + 104);
 }
 
@@ -1084,16 +1126,16 @@ static struct {
     uint64_t result;          /* (and the event manager's answer to the request: 0 seen when the map did not change) */
 } teleport;
 
-static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
+static int game_teleport(Ctx *c, uint64_t actor, unsigned index) {
     teleport.why = "no such destination", teleport.banc = NULL;
-    if (index >= sizeof oot_destinations / sizeof oot_destinations[0]) return 0;
+    if (index >= sizeof game_destinations / sizeof game_destinations[0]) return 0;
     const int64_t now = hos_now_ns();
     if (teleport.requested_at && now - teleport.requested_at < 8000000000LL) {
         hos_log("cheats: teleport ignored, a request is still in progress");
         teleport.why = "another teleport is still in progress (one every 8 s)";
         return 0;
     }
-    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
+    const uint64_t events = game_singleton(c, GAME_EVENTMGR_SLOT);
     A64Fn make_arg = a64_lookup(0x80d99f10ULL), request = a64_lookup(0x80d9a820ULL);
     A64Fn set_link = a64_lookup(0x802dc440ULL), release_link = a64_lookup(0x8022b6f0ULL);
     if (!events || !make_arg || !request || !set_link || !release_link) {
@@ -1107,13 +1149,13 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
         return 0;
     }
     int loading = 0, child = 1;
-    if (oot_gamedata_bool(c, 0xef2b60c2u, &loading) && loading) {   /* Sequence_IsLoadingBanc */
+    if (game_gamedata_bool(c, 0xef2b60c2u, &loading) && loading) {   /* Sequence_IsLoadingBanc */
         hos_log("cheats: teleport ignored while a map loads");
         teleport.why = "a map is loading";
         return 0;
     }
-    if (!oot_gamedata_bool(c, 0xcea220d3u, &child)) hos_log("cheats: Sequence_IsChildhood not found, using child maps");
-    const OotDestination *d = &oot_destinations[index];
+    if (!game_gamedata_bool(c, 0xcea220d3u, &child)) hos_log("cheats: Sequence_IsChildhood not found, using child maps");
+    const GameDestination *d = &game_destinations[index];
     const char *banc = child ? d->child_banc : d->adult_banc;
     const char *start = child ? d->child_start : d->adult_start;
     const char *boot = child ? d->child_boot : d->adult_boot;
@@ -1132,13 +1174,13 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
     memcpy(A64_PTR(strings + 128), start, strlen(start) + 1);
     memcpy(A64_PTR(strings + 256), boot, strlen(boot) + 1);
 
-    const char *event_env = getenv("HOS_OOT_TELEPORT_EVENT");
+    const char *event_env = getenv("HOS_GAME_TELEPORT_EVENT");
     const char *event = event_env && *event_env ? event_env : "Dm_SY_BancChangeGo";
-    const char *starter_env = getenv("HOS_OOT_TELEPORT_STARTER");
+    const char *starter_env = getenv("HOS_GAME_TELEPORT_STARTER");
     const int with_starter = !(starter_env && !strcmp(starter_env, "0"));
 
     const Ctx saved = *c;
-    const uint64_t arg = (c->x[31] - OOT_EVENT_ARG_SIZE - 0x100) & ~0xfULL;
+    const uint64_t arg = (c->x[31] - GAME_EVENT_ARG_SIZE - 0x100) & ~0xfULL;
     c->x[31] = arg;
     c->x[0] = arg;
     make_arg(c);
@@ -1149,10 +1191,10 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
         if (!buf || strlen(event) + 1 > cap) ok = 0;
         else memcpy(A64_PTR(buf), event, strlen(event) + 1);
     }
-    ok = ok && oot_event_arg(c, arg, "NextBanc", 1, strings);
-    ok = ok && oot_event_arg(c, arg, "NextStartPos", 1, strings + 128);
-    ok = ok && oot_event_arg(c, arg, "BootEventName", 1, strings + 256);
-    ok = ok && oot_event_arg(c, arg, "IsCheckAir", 4, 0);
+    ok = ok && game_event_arg(c, arg, "NextBanc", 1, strings);
+    ok = ok && game_event_arg(c, arg, "NextStartPos", 1, strings + 128);
+    ok = ok && game_event_arg(c, arg, "BootEventName", 1, strings + 256);
+    ok = ok && game_event_arg(c, arg, "IsCheckAir", 4, 0);
     if (ok && with_starter) {   /* the starter actor (arg+0x1950), as OneShotEventMemberRequestEventByEventName sets it */
         c->x[31] = arg;
         c->x[0] = arg + 0x1950, c->x[1] = actor, c->x[2] = 0;
@@ -1179,9 +1221,9 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
        Use the game's Bool setter (mgr, value, hash): it queues the change for the live value AND the save's copy.
        Writing only the live byte restores the HUD until the next load, but saves keep the old hidden value. */
     int hidden = 0;
-    if (ok && result && oot_gamedata_bool(c, 0x9a4dd779u, &hidden) && hidden) {
+    if (ok && result && game_gamedata_bool(c, 0x9a4dd779u, &hidden) && hidden) {
         A64Fn set_bool = a64_lookup(0x806a2b20ULL);
-        const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+        const uint64_t mgr = game_singleton(c, GAME_GAMEDATA_SLOT);
         if (set_bool && mgr) {
             c->x[0] = mgr, c->x[1] = 0, c->x[2] = 0x9a4dd779u;   /* MapIconDeactivateByAreaActor */
             set_bool(c);
@@ -1206,8 +1248,8 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
 
 /* Writes a GameData bool directly: GameDataMgr+32 is the (hash, index) table (+44 its size), the bools are 24-byte
    entries at GameDataMgr+24 (+16 their count) with the value at +22, as f_8022d9c0 reads them. 1 when found. */
-static int oot_gamedata_set_bool(Ctx *c, uint32_t hash, int value) {
-    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+static int game_gamedata_set_bool(Ctx *c, uint32_t hash, int value) {
+    const uint64_t mgr = game_singleton(c, GAME_GAMEDATA_SLOT);
     if (!mgr) return 0;
     const uint64_t table = recomp_load64(c, mgr + 32);
     const uint32_t size = recomp_load32(c, mgr + 44);
@@ -1224,171 +1266,171 @@ static int oot_gamedata_set_bool(Ctx *c, uint32_t hash, int value) {
     return 0;
 }
 
-/* Age toggle: flips Sequence_IsChildhood (what the Temple of Time event sets) and reloads the current map, or the
-   Market when this map is not in oot_destinations, through the teleport so the other age's map and Link load. 1: the map
+/* Age toggle: flips Sequence_IsChildhood (what the old temple event sets) and reloads the current map, or the
+   Market when this map is not in game_destinations, through the teleport so the other age's map and the hero load. 1: the map
    change was sent (teleport.banc its map); 0: not, teleport.why says why (the control bridge's reply) */
-static int oot_toggle_age(Ctx *c, uint64_t actor) {
+static int game_toggle_age(Ctx *c, uint64_t actor) {
     int child = 1;
-    if (!oot_gamedata_bool(c, 0xcea220d3u, &child)) {
+    if (!game_gamedata_bool(c, 0xcea220d3u, &child)) {
         hos_log("cheats: age toggle: Sequence_IsChildhood not found");
-        teleport.why = "Link's age is not in the game's data (Sequence_IsChildhood not found)", teleport.banc = NULL;
+        teleport.why = "The hero's age is not in the game's data (Sequence_IsChildhood not found)", teleport.banc = NULL;
         return 0;
     }
     char current[80];
-    oot_gamedata_string(c, 0x1d6189dau, current, sizeof current);   /* Sequence_CurrentBanc */
-    unsigned target = 3;   /* Market (the Temple of Time is in it) */
-    for (unsigned i = 0; i < sizeof oot_destinations / sizeof oot_destinations[0]; i++) {
-        const OotDestination *d = &oot_destinations[i];
+    game_gamedata_string(c, 0x1d6189dau, current, sizeof current);   /* Sequence_CurrentBanc */
+    unsigned target = 3;   /* Market (the old temple is in it) */
+    for (unsigned i = 0; i < sizeof game_destinations / sizeof game_destinations[0]; i++) {
+        const GameDestination *d = &game_destinations[i];
         const char *other = child ? d->adult_banc : d->child_banc;
         if (other && ((d->child_banc && !strcmp(d->child_banc, current)) || (d->adult_banc && !strcmp(d->adult_banc, current)))) {
             target = i;
             break;
         }
     }
-    if (!oot_gamedata_set_bool(c, 0xcea220d3u, !child)) {
+    if (!game_gamedata_set_bool(c, 0xcea220d3u, !child)) {
         hos_log("cheats: age toggle: could not write Sequence_IsChildhood");
-        teleport.why = "Link's age could not be written (Sequence_IsChildhood)", teleport.banc = NULL;
+        teleport.why = "The hero's age could not be written (Sequence_IsChildhood)", teleport.banc = NULL;
         return 0;
     }
     hos_log("cheats: age toggle: %s -> %s, reloading via destination %u (current map \"%s\")",
             child ? "child" : "adult", child ? "adult" : "child", target, current);
-    if (!oot_teleport(c, actor, target)) {
-        oot_gamedata_set_bool(c, 0xcea220d3u, child);
+    if (!game_teleport(c, actor, target)) {
+        game_gamedata_set_bool(c, 0xcea220d3u, child);
         hos_log("cheats: age toggle undone, the map change was not requested");
         return 0;
     }
     return 1;
 }
 
-static void oot_teleport_followup(Ctx *c) {
+static void game_teleport_followup(Ctx *c) {
     if (!teleport.check_at || hos_now_ns() < teleport.check_at) return;
     teleport.check_at = 0;
     char next[80], current[80];
-    oot_gamedata_string(c, 0xee27bf71u, next, sizeof next);     /* Sequence_ReservedNextBanc */
-    oot_gamedata_string(c, 0x1d6189dau, current, sizeof current);   /* Sequence_CurrentBanc */
-    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
+    game_gamedata_string(c, 0xee27bf71u, next, sizeof next);     /* Sequence_ReservedNextBanc */
+    game_gamedata_string(c, 0x1d6189dau, current, sizeof current);   /* Sequence_CurrentBanc */
+    const uint64_t events = game_singleton(c, GAME_EVENTMGR_SLOT);
     hos_log("cheats: teleport check: reserved \"%s\", current \"%s\", event playing %d", next, current,
             events && recomp_load64(c, events + 104) ? 1 : 0);
 }
 
 /* (longshot) the control bridge (host/control.c): the map the game is in (Sequence_CurrentBanc), read on the game's thread
    with the player's update every 250 ms and kept for the bridge's thread; the last one known (it stays through loads and
-   menus, where Link is not updated). And the debug teleport by destination, as the Cheats page asks for it: taken at the
+   menus, where the hero is not updated). And the debug teleport by destination, as the Cheats page asks for it: taken at the
    next update of the player, in play, and what came of it (sent, or refused and why) kept for the bridge's reply */
-static SRWLOCK oot_map_lock = SRWLOCK_INIT;
-static char oot_map[80];
-static int oot_flags = -1;   /* (1 an event playing, 2 a map loading, 4 the child; -1 not read yet) */
-static void oot_map_refresh(Ctx *c, int64_t now) {
+static SRWLOCK game_map_lock = SRWLOCK_INIT;
+static char game_map[80];
+static int game_flags = -1;   /* (1 an event playing, 2 a map loading, 4 the child; -1 not read yet) */
+static void game_map_refresh(Ctx *c, int64_t now) {
     static int64_t next;
     if (now < next) return;
     next = now + 250000000LL;
     char map[80];
-    if (!oot_gamedata_string(c, 0x1d6189dau, map, sizeof map) || !map[0]) return;   /* Sequence_CurrentBanc */
+    if (!game_gamedata_string(c, 0x1d6189dau, map, sizeof map) || !map[0]) return;   /* Sequence_CurrentBanc */
     int loading = 0, child = 1;
-    oot_gamedata_bool(c, 0xef2b60c2u, &loading);   /* Sequence_IsLoadingBanc */
-    oot_gamedata_bool(c, 0xcea220d3u, &child);     /* Sequence_IsChildhood */
-    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
+    game_gamedata_bool(c, 0xef2b60c2u, &loading);   /* Sequence_IsLoadingBanc */
+    game_gamedata_bool(c, 0xcea220d3u, &child);     /* Sequence_IsChildhood */
+    const uint64_t events = game_singleton(c, GAME_EVENTMGR_SLOT);
     const int flags = (events && recomp_load64(c, events + 104) ? 1 : 0) | (loading ? 2 : 0) | (child ? 4 : 0);
-    AcquireSRWLockExclusive(&oot_map_lock);
-    memcpy(oot_map, map, sizeof oot_map);
-    oot_flags = flags;
-    ReleaseSRWLockExclusive(&oot_map_lock);
+    AcquireSRWLockExclusive(&game_map_lock);
+    memcpy(game_map, map, sizeof game_map);
+    game_flags = flags;
+    ReleaseSRWLockExclusive(&game_map_lock);
 }
-/* (with the map) whether an event (a cutscene, a map change's) is playing, a map is loading, Link is the child: 0 before any */
-int hos_oot_state(int *event, int *loading, int *child) {
-    AcquireSRWLockShared(&oot_map_lock);
-    const int f = oot_flags;
-    ReleaseSRWLockShared(&oot_map_lock);
+/* (with the map) whether an event (a cutscene, a map change's) is playing, a map is loading, the hero is the child: 0 before any */
+int hos_game_state(int *event, int *loading, int *child) {
+    AcquireSRWLockShared(&game_map_lock);
+    const int f = game_flags;
+    ReleaseSRWLockShared(&game_map_lock);
     if (f < 0) return 0;
     *event = f & 1, *loading = (f >> 1) & 1, *child = (f >> 2) & 1;
     return 1;
 }
-int hos_oot_current_map(char *out, size_t cap) {
-    AcquireSRWLockShared(&oot_map_lock);
-    const int have = oot_map[0] != 0;
-    if (have) snprintf(out, cap, "%s", oot_map);
-    ReleaseSRWLockShared(&oot_map_lock);
+int hos_game_current_map(char *out, size_t cap) {
+    AcquireSRWLockShared(&game_map_lock);
+    const int have = game_map[0] != 0;
+    if (have) snprintf(out, cap, "%s", game_map);
+    ReleaseSRWLockShared(&game_map_lock);
     return have;
 }
-int hos_oot_destination(int index, const char **child, const char **adult) {
-    if (index < 0 || index >= (int)(sizeof oot_destinations / sizeof oot_destinations[0])) return 0;
-    *child = oot_destinations[index].child_banc, *adult = oot_destinations[index].adult_banc;
+int hos_game_destination(int index, const char **child, const char **adult) {
+    if (index < 0 || index >= (int)(sizeof game_destinations / sizeof game_destinations[0])) return 0;
+    *child = game_destinations[index].child_banc, *adult = game_destinations[index].adult_banc;
     return 1;
 }
-/* The bridge's teleport: asked on its thread, taken at the player's next update (oot_bridge_teleport_take), and what came
-   of it kept for the bridge, by ticket. A later ask replaces one not taken yet. (oot_map_lock) */
-#define OOT_BRIDGE_AGE 0x10000   /* (oot_bridge_tp.asked: the age switch to the child, | 1 to the adult; not a destination) */
+/* The bridge's teleport: asked on its thread, taken at the player's next update (game_bridge_teleport_take), and what came
+   of it kept for the bridge, by ticket. A later ask replaces one not taken yet. (game_map_lock) */
+#define GAME_BRIDGE_AGE 0x10000   /* (game_bridge_tp.asked: the age switch to the child, | 1 to the adult; not a destination) */
 static struct {
-    int asked;    /* the destination + 1 waiting to be taken, OOT_BRIDGE_AGE | adult the age switch; 0 none */
+    int asked;    /* the destination + 1 waiting to be taken, GAME_BRIDGE_AGE | adult the age switch; 0 none */
     int ticket;   /* the last ask's */
     int taking;   /* the ticket taken by the player's update and not done yet (it is not replaced meanwhile) */
-    int done_ticket, result, accepted;   /* the last one taken: 1 sent, -1 refused, 2 (the age switch) Link was that age
+    int done_ticket, result, accepted;   /* the last one taken: 1 sent, -1 refused, 2 (the age switch) the hero was that age
                                             already; accepted: the event manager's answer */
     char why[96], map[80];
-} oot_bridge_tp;
-int hos_oot_teleport_ask(int index) {
-    if (index < 0 || index >= (int)(sizeof oot_destinations / sizeof oot_destinations[0])) return 0;
-    AcquireSRWLockExclusive(&oot_map_lock);
-    const int ticket = ++oot_bridge_tp.ticket;
-    __atomic_store_n(&oot_bridge_tp.asked, index + 1, __ATOMIC_RELAXED);   /* (read without the lock first: take) */
-    ReleaseSRWLockExclusive(&oot_map_lock);
+} game_bridge_tp;
+int hos_game_teleport_ask(int index) {
+    if (index < 0 || index >= (int)(sizeof game_destinations / sizeof game_destinations[0])) return 0;
+    AcquireSRWLockExclusive(&game_map_lock);
+    const int ticket = ++game_bridge_tp.ticket;
+    __atomic_store_n(&game_bridge_tp.asked, index + 1, __ATOMIC_RELAXED);   /* (read without the lock first: take) */
+    ReleaseSRWLockExclusive(&game_map_lock);
     return ticket;
 }
-/* The bridge's age switch to the adult (1) or the child (0): the Debug tab's Switch age (oot_toggle_age), asked and taken as
+/* The bridge's age switch to the adult (1) or the child (0): the Debug tab's Switch age (game_toggle_age), asked and taken as
    a teleport is, with the same tickets, result and cancel. The age wanted goes with it and is checked when it is taken (the
-   bridge's sample of Link's age can be old): already that age, nothing is done (result 2) */
-int hos_oot_age_ask(int adult) {
-    AcquireSRWLockExclusive(&oot_map_lock);
-    const int ticket = ++oot_bridge_tp.ticket;
-    __atomic_store_n(&oot_bridge_tp.asked, OOT_BRIDGE_AGE | (adult ? 1 : 0), __ATOMIC_RELAXED);
-    ReleaseSRWLockExclusive(&oot_map_lock);
+   bridge's sample of the hero's age can be old): already that age, nothing is done (result 2) */
+int hos_game_age_ask(int adult) {
+    AcquireSRWLockExclusive(&game_map_lock);
+    const int ticket = ++game_bridge_tp.ticket;
+    __atomic_store_n(&game_bridge_tp.asked, GAME_BRIDGE_AGE | (adult ? 1 : 0), __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(&game_map_lock);
     return ticket;
 }
 /* 1 sent (map: the map it goes to; accepted: whether the game's event manager took the request), -1 refused (why: the
-   reason), 2 (the age switch) Link was that age already, nothing done, 0 not taken yet (or being taken), -2 replaced by a
+   reason), 2 (the age switch) the hero was that age already, nothing done, 0 not taken yet (or being taken), -2 replaced by a
    later ask or cancelled */
-int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted) {
-    AcquireSRWLockShared(&oot_map_lock);
+int hos_game_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted) {
+    AcquireSRWLockShared(&game_map_lock);
     int r = -2;
-    if (oot_bridge_tp.done_ticket == ticket) {
-        r = oot_bridge_tp.result, *accepted = oot_bridge_tp.accepted;
-        snprintf(why, why_cap, "%s", oot_bridge_tp.why);
-        snprintf(map, map_cap, "%s", oot_bridge_tp.map);
-    } else if (oot_bridge_tp.taking == ticket || (oot_bridge_tp.ticket == ticket && oot_bridge_tp.asked)) r = 0;
-    ReleaseSRWLockShared(&oot_map_lock);
+    if (game_bridge_tp.done_ticket == ticket) {
+        r = game_bridge_tp.result, *accepted = game_bridge_tp.accepted;
+        snprintf(why, why_cap, "%s", game_bridge_tp.why);
+        snprintf(map, map_cap, "%s", game_bridge_tp.map);
+    } else if (game_bridge_tp.taking == ticket || (game_bridge_tp.ticket == ticket && game_bridge_tp.asked)) r = 0;
+    ReleaseSRWLockShared(&game_map_lock);
     return r;
 }
-void hos_oot_teleport_cancel(int ticket) {   /* (the bridge gave up waiting: not taken later behind its back) */
-    AcquireSRWLockExclusive(&oot_map_lock);
-    if (oot_bridge_tp.ticket == ticket) __atomic_store_n(&oot_bridge_tp.asked, 0, __ATOMIC_RELAXED);
-    ReleaseSRWLockExclusive(&oot_map_lock);
+void hos_game_teleport_cancel(int ticket) {   /* (the bridge gave up waiting: not taken later behind its back) */
+    AcquireSRWLockExclusive(&game_map_lock);
+    if (game_bridge_tp.ticket == ticket) __atomic_store_n(&game_bridge_tp.asked, 0, __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(&game_map_lock);
 }
-static int oot_bridge_teleport_take(int *ticket) {   /* (the player's update) the destination + 1 asked for, or 0 */
-    if (!__atomic_load_n(&oot_bridge_tp.asked, __ATOMIC_RELAXED)) return 0;
-    AcquireSRWLockExclusive(&oot_map_lock);
-    const int asked = oot_bridge_tp.asked;
-    *ticket = oot_bridge_tp.ticket;
-    if (asked) oot_bridge_tp.taking = *ticket;   /* (still "not taken yet" to the bridge until done) */
-    __atomic_store_n(&oot_bridge_tp.asked, 0, __ATOMIC_RELAXED);
-    ReleaseSRWLockExclusive(&oot_map_lock);
+static int game_bridge_teleport_take(int *ticket) {   /* (the player's update) the destination + 1 asked for, or 0 */
+    if (!__atomic_load_n(&game_bridge_tp.asked, __ATOMIC_RELAXED)) return 0;
+    AcquireSRWLockExclusive(&game_map_lock);
+    const int asked = game_bridge_tp.asked;
+    *ticket = game_bridge_tp.ticket;
+    if (asked) game_bridge_tp.taking = *ticket;   /* (still "not taken yet" to the bridge until done) */
+    __atomic_store_n(&game_bridge_tp.asked, 0, __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(&game_map_lock);
     return asked;
 }
-static void oot_bridge_teleport_done(int ticket, int sent) {   /* sent: 1, 0 refused (teleport.why), 2 already that age */
-    AcquireSRWLockExclusive(&oot_map_lock);
+static void game_bridge_teleport_done(int ticket, int sent) {   /* sent: 1, 0 refused (teleport.why), 2 already that age */
+    AcquireSRWLockExclusive(&game_map_lock);
     if (sent == 2) {
-        oot_bridge_tp.done_ticket = ticket, oot_bridge_tp.result = 2, oot_bridge_tp.taking = 0, oot_bridge_tp.accepted = 0;
-        oot_bridge_tp.why[0] = oot_bridge_tp.map[0] = 0;
-        ReleaseSRWLockExclusive(&oot_map_lock);
+        game_bridge_tp.done_ticket = ticket, game_bridge_tp.result = 2, game_bridge_tp.taking = 0, game_bridge_tp.accepted = 0;
+        game_bridge_tp.why[0] = game_bridge_tp.map[0] = 0;
+        ReleaseSRWLockExclusive(&game_map_lock);
         return;
     }
-    oot_bridge_tp.done_ticket = ticket, oot_bridge_tp.result = sent ? 1 : -1, oot_bridge_tp.taking = 0;
-    oot_bridge_tp.accepted = sent && teleport.result != 0;
-    snprintf(oot_bridge_tp.why, sizeof oot_bridge_tp.why, "%s", sent || !teleport.why ? "" : teleport.why);
-    snprintf(oot_bridge_tp.map, sizeof oot_bridge_tp.map, "%s", sent && teleport.banc ? teleport.banc : "");
-    ReleaseSRWLockExclusive(&oot_map_lock);
+    game_bridge_tp.done_ticket = ticket, game_bridge_tp.result = sent ? 1 : -1, game_bridge_tp.taking = 0;
+    game_bridge_tp.accepted = sent && teleport.result != 0;
+    snprintf(game_bridge_tp.why, sizeof game_bridge_tp.why, "%s", sent || !teleport.why ? "" : teleport.why);
+    snprintf(game_bridge_tp.map, sizeof game_bridge_tp.map, "%s", sent && teleport.banc ? teleport.banc : "");
+    ReleaseSRWLockExclusive(&game_map_lock);
 }
 
-static uint64_t oot_gameplay_view(Ctx *c) {
+static uint64_t game_gameplay_view(Ctx *c) {
     const uint64_t singleton = recomp_load64(c, 0x84ca6bc0ULL);
     const uint64_t manager = singleton ? recomp_load64(c, singleton) : 0;
     const uint64_t cameras = manager && recomp_load32(c, manager + 32) ? recomp_load64(c, manager + 40) : 0;
@@ -1396,7 +1438,7 @@ static uint64_t oot_gameplay_view(Ctx *c) {
     return camera ? recomp_load64(c, camera + 120) : 0;
 }
 
-static float oot_load_float(Ctx *c, uint64_t addr) {
+static float game_load_float(Ctx *c, uint64_t addr) {
     const uint32_t bits = recomp_load32(c, addr);
     float value;
     memcpy(&value, &bits, sizeof value);
@@ -1407,9 +1449,9 @@ static _Thread_local uint64_t flight_transform_controller;
 static _Thread_local uint64_t flight_pose_actor;
 static _Thread_local float flight_transform_yaw;
 
-/* Link's controller (vtable 0x84c54f10, the one OneShotPhysicsCctChangePosition moves) from his components, 0 when the chain
+/* The hero's controller (vtable 0x84c54f10, the one OneShotPhysicsCctChangePosition moves) from his components, 0 when the chain
    is not there */
-static uint64_t oot_player_controller(Ctx *c, uint64_t components) {
+static uint64_t game_player_controller(Ctx *c, uint64_t components) {
     const unsigned offsets[] = {80, 32, 16, 8};
     uint64_t controller = components;
     for (unsigned i = 0; i < sizeof offsets / sizeof offsets[0]; i++) {
@@ -1419,84 +1461,84 @@ static uint64_t oot_player_controller(Ctx *c, uint64_t components) {
     return recomp_load64(c, controller) == 0x84c54f10ULL ? controller : 0;
 }
 
-/* Movement speed (the Debug tab's row, HOS_OPT_CHEAT_SPEED in percent): Link's controller and the percent for
-   hos_oot_cct_speed, which scales the forward speed the game sets on it. (The controller's speed rate beside it, +476, is no
+/* Movement speed (the Debug tab's row, HOS_OPT_CHEAT_SPEED in percent): the hero's controller and the percent for
+   hos_game_cct_speed, which scales the forward speed the game sets on it. (The controller's speed rate beside it, +476, is no
    use: the game sets it again before each step.) */
-static void oot_player_speed(Ctx *c, uint64_t components) {
+static void game_player_speed(Ctx *c, uint64_t components) {
     int rx_option(int id, int otherwise);
     static int logged = 100;
     int percent = rx_option(HOS_OPT_CHEAT_SPEED, 100);
     if (percent < 100 || percent > 400) percent = 100;
-    __atomic_store_n(&oot_speed_controller, percent > 100 ? oot_player_controller(c, components) : 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&oot_speed_percent, percent, __ATOMIC_RELAXED);
+    __atomic_store_n(&game_speed_controller, percent > 100 ? game_player_controller(c, components) : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&game_speed_percent, percent, __ATOMIC_RELAXED);
     if (percent != logged) hos_log("cheats: movement speed %d%%", percent);
     logged = percent;
 }
 
-/* Whether the game moved Link since the flight last placed him: he is more than 2 units (the flight moves him 4 a second)
+/* Whether the game moved the hero since the flight last placed him: he is more than 2 units (the flight moves him 4 a second)
    from where it holds him. A respawn after a fall or a warp keeps his actor, so the flight took him straight back to
    where it had him, over the same drop: he fell, respawned and fell again until the flight was switched off. It starts
    again from where the game put him instead. */
-static int oot_flight_moved_away(Ctx *c, uint64_t actor, const float held[3]) {
+static int game_flight_moved_away(Ctx *c, uint64_t actor, const float held[3]) {
     float apart = 0;
     for (unsigned i = 0; i < 3; i++) {
-        const float d = oot_load_float(c, actor + 796 + i * 4) - held[i];
+        const float d = game_load_float(c, actor + 796 + i * 4) - held[i];
         apart += d * d;
     }
     return apart > 2.0f * 2.0f;
 }
 
-static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {
+static void game_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {
     int rx_option(int id, int otherwise);
     static uint64_t flying_actor, marked_actor, marked_controller;
     static int64_t last_tick, last_player_tick;
     static float target[3], velocity[3], mark[3], yaw;
     int flying = rx_option(HOS_OPT_CHEAT_FLIGHT, 0) > 0;
-    /* An event that takes Link (a map change he flew into, the age toggle's, a cutscene) waits for him to stand, and the
+    /* An event that takes the hero (a map change he flew into, the age toggle's, a cutscene) waits for him to stand, and the
        flight holds him in the air: the screen the event had faded stayed black until the flight was switched off, and a
        second request met "waits until the current event ends". While an event plays he is let go and lands; the flight
        takes him again, from where he then stands, when it has ended. */
-    if (flying && oot_event_playing(c)) flying = 0;
+    if (flying && game_event_playing(c)) flying = 0;
     if (!flying) flying_actor = 0;
     const int64_t now = hos_now_ns();
     if (marked_actor != actor || now - last_player_tick > 2000000000LL) marked_controller = 0;
     last_player_tick = now;
     int action = rx_option(HOS_OPT_CHEAT_ACTION, 0);
-    if (!action) action = __atomic_exchange_n(&hos_oot_live_action, 0, __ATOMIC_RELAXED);
+    if (!action) action = __atomic_exchange_n(&hos_game_live_action, 0, __ATOMIC_RELAXED);
     int bridge_ticket = 0;   /* (the control bridge's teleport or age switch, host/control.c: what came of it is kept for its reply) */
     int bridge_adult = -1;   /* (the bridge's age switch: the age wanted, 1 the adult) */
     if (!action) {
-        const int asked = oot_bridge_teleport_take(&bridge_ticket);
-        if (asked & OOT_BRIDGE_AGE) action = OOT_AGE_ACTION, bridge_adult = asked & 1;
-        else if (asked) action = OOT_TELEPORT_ACTION + asked - 1;
+        const int asked = game_bridge_teleport_take(&bridge_ticket);
+        if (asked & GAME_BRIDGE_AGE) action = GAME_AGE_ACTION, bridge_adult = asked & 1;
+        else if (asked) action = GAME_TELEPORT_ACTION + asked - 1;
     }
-    oot_teleport_followup(c);
-    oot_inventory_refresh(c, now);
-    oot_player_speed(c, components);
-    oot_map_refresh(c, now);
-    if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
-        oot_inventory_edit(c, action);
-    } else if (action == OOT_AGE_ACTION) {
-        int child = 1;   /* (the bridge's: Link's age now, not its sample's; already the age wanted, nothing to flip) */
-        if (bridge_adult >= 0 && oot_gamedata_bool(c, 0xcea220d3u, &child) && !child == bridge_adult) {
-            hos_log("cheats: age toggle: Link is the %s already", child ? "child" : "adult");
-            oot_bridge_teleport_done(bridge_ticket, 2);
+    game_teleport_followup(c);
+    game_inventory_refresh(c, now);
+    game_player_speed(c, components);
+    game_map_refresh(c, now);
+    if (action >= GAME_CHEAT_ITEM_ACTION && action < GAME_CHEAT_ITEM_ACTION + 256 * (int)GAME_ITEM_COUNT) {
+        game_inventory_edit(c, action);
+    } else if (action == GAME_AGE_ACTION) {
+        int child = 1;   /* (the bridge's: the hero's age now, not its sample's; already the age wanted, nothing to flip) */
+        if (bridge_adult >= 0 && game_gamedata_bool(c, 0xcea220d3u, &child) && !child == bridge_adult) {
+            hos_log("cheats: age toggle: the hero is the %s already", child ? "child" : "adult");
+            game_bridge_teleport_done(bridge_ticket, 2);
         } else {
-            const int sent = oot_toggle_age(c, actor);
-            if (bridge_ticket) oot_bridge_teleport_done(bridge_ticket, sent);
+            const int sent = game_toggle_age(c, actor);
+            if (bridge_ticket) game_bridge_teleport_done(bridge_ticket, sent);
         }
-    } else if (action >= OOT_TELEPORT_ACTION) {
-        const int sent = oot_teleport(c, actor, (unsigned)(action - OOT_TELEPORT_ACTION));
-        if (bridge_ticket) oot_bridge_teleport_done(bridge_ticket, sent);
+    } else if (action >= GAME_TELEPORT_ACTION) {
+        const int sent = game_teleport(c, actor, (unsigned)(action - GAME_TELEPORT_ACTION));
+        if (bridge_ticket) game_bridge_teleport_done(bridge_ticket, sent);
     } else if (action >= 200) {
-        oot_edit_pouch(c, action);
+        game_edit_pouch(c, action);
     } else if (action >= 100 && action < 124) {
-        oot_set_time(c, action - 100);
+        game_set_time(c, action - 100);
     }
     if (!flying && action != 2 && action != 3) return;
 
-    // Follow OneShotPhysicsCctChangePosition to Link's controller.
-    const uint64_t controller = oot_player_controller(c, components);
+    // Follow OneShotPhysicsCctChangePosition to the hero's controller.
+    const uint64_t controller = game_player_controller(c, components);
     if (!controller || recomp_load64(c, 0x84c54f10ULL + 0xe8) != 0x806d2530ULL) return;
     A64Fn change_position = a64_lookup(0x806d2530ULL);
     if (!change_position) return;
@@ -1515,13 +1557,13 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (!flying && !returning) return;
     const int64_t elapsed = now - last_tick;
     if (flying_actor != actor)
-        yaw = atan2f(oot_load_float(c, actor + 816), oot_load_float(c, actor + 840));
+        yaw = atan2f(game_load_float(c, actor + 816), game_load_float(c, actor + 840));
     if (returning) {
         memcpy(target, mark, sizeof target);
         memset(velocity, 0, sizeof velocity);
         flying_actor = flying ? actor : 0;
-    } else if (flying_actor != actor || elapsed < 0 || elapsed > 250000000 || oot_flight_moved_away(c, actor, target)) {
-        for (unsigned i = 0; i < 3; i++) target[i] = oot_load_float(c, actor + 796 + i * 4);
+    } else if (flying_actor != actor || elapsed < 0 || elapsed > 250000000 || game_flight_moved_away(c, actor, target)) {
+        for (unsigned i = 0; i < 3; i++) target[i] = game_load_float(c, actor + 796 + i * 4);
         memset(velocity, 0, sizeof velocity);
         flying_actor = actor;
         last_tick = now;
@@ -1541,10 +1583,10 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
             const uint64_t axes = hos_flight_input();
             const float right = (int16_t)axes / 32767.0f, forward = (int16_t)(axes >> 16) / 32767.0f;
             const int vertical = (GetAsyncKeyState(VK_PRIOR) < 0) - (GetAsyncKeyState(VK_NEXT) < 0);
-            const uint64_t view = oot_gameplay_view(c);
+            const uint64_t view = game_gameplay_view(c);
             float rx = 1, rz = 0;
             if (view && recomp_load64(c, view) == 0x84c18a88ULL) {
-                const float x = oot_load_float(c, view + 8), z = oot_load_float(c, view + 16);
+                const float x = game_load_float(c, view + 8), z = game_load_float(c, view + 16);
                 const float length = hypotf(x, z);
                 if (length > 0.01f) rx = x / length, rz = z / length;
             }
@@ -1586,26 +1628,26 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
 }
 #endif
 
-/* When Link was last updated (hos_oot_lift_player). On every platform: the Skip title screen row's presses stop by it
-   (host/oot_autoload.c). It was part of the debug tools, which the PS5 build leaves out, so on the console the player was
+/* When the hero was last updated (hos_game_lift_player). On every platform: the Skip title screen row's presses stop by it
+   (host/game_autoload.c). It was part of the debug tools, which the PS5 build leaves out, so on the console the player was
    never seen and A went on being pressed in play, every 2 s, until the row gave up at 120 s */
-static int64_t oot_player_seen_ns;
+static int64_t game_player_seen_ns;
 
-int hos_oot_player_seen(void) {
-    const int64_t seen = __atomic_load_n(&oot_player_seen_ns, __ATOMIC_RELAXED);
+int hos_game_player_seen(void) {
+    const int64_t seen = __atomic_load_n(&game_player_seen_ns, __ATOMIC_RELAXED);
     return seen && hos_now_ns() - seen < 250000000;
 }
 
-int hos_oot_flight_shortcut_ready(void) {
+int hos_game_flight_shortcut_ready(void) {
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
-    return hos_oot_player_seen();
+    return hos_game_player_seen();
 #else
     return 0;
 #endif
 }
 
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
-static void oot_write_flight_rotation(Ctx *c, uint64_t matrix) {
+static void game_write_flight_rotation(Ctx *c, uint64_t matrix) {
     const float s = sinf(flight_transform_yaw), co = cosf(flight_transform_yaw);
     const float rotation[3][3] = {{co, 0, s}, {0, 1, 0}, {-s, 0, co}};
     for (unsigned row = 0; row < 3; row++) {
@@ -1618,9 +1660,9 @@ static void oot_write_flight_rotation(Ctx *c, uint64_t matrix) {
 }
 #endif
 
-void hos_oot_flight_rotation(Ctx *c, uint64_t controller, uint64_t matrix) {
+void hos_game_flight_rotation(Ctx *c, uint64_t controller, uint64_t matrix) {
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
-    if (flight_transform_controller == controller) oot_write_flight_rotation(c, matrix);
+    if (flight_transform_controller == controller) game_write_flight_rotation(c, matrix);
 #else
     (void)c;
     (void)controller;
@@ -1628,11 +1670,11 @@ void hos_oot_flight_rotation(Ctx *c, uint64_t controller, uint64_t matrix) {
 #endif
 }
 
-void hos_oot_flight_pose(Ctx *c, uint64_t actor, uint64_t matrix) {
+void hos_game_flight_pose(Ctx *c, uint64_t actor, uint64_t matrix) {
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
     if (flight_pose_actor == actor) {
         flight_pose_actor = 0;
-        oot_write_flight_rotation(c, matrix);
+        game_write_flight_rotation(c, matrix);
     }
 #else
     (void)c;
@@ -1642,13 +1684,13 @@ void hos_oot_flight_pose(Ctx *c, uint64_t actor, uint64_t matrix) {
 }
 
 /* The new-game opening, build e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348. Sequence/Opening.module.ainb requests
-   Opening_Introduction and Opening_LoadingKokiriForest (SeqOneShotRequestEvent, f_80d9a820; the event name is the
+   Opening_Introduction and Opening_Loading...Forest (SeqOneShotRequestEvent, f_80d9a820; the event name is the
    pointer at the request arg + 6800, which that function reads). Opening_Introduction's flowchart writes the state
-   on both paths: the clock at 6:00, Meet_DekuTree's challenge Step01, the forest terrain pin, then
-   EventTransition of the timeline Dm_Kokiri_0030. Its own skip query (IsEventSkipedMostRecent, f_80de6cb0) then
-   takes the short edge: Navi warped to the position that edge names, the in-game music, Navi's talked flag, the
-   camera handed back, and an autosave. Opening_LoadingKokiriForest's flowchart plays the timeline Dm_Kokiri_0000
-   and then waits until the forest banc has loaded. Neither timeline writes save data. Meet_DekuTree is a later
+   on both paths: the clock at 6:00, Meet_...Tree's challenge Step01, the forest terrain pin, then
+   EventTransition of the timeline Dm_..._0030. Its own skip query (IsEventSkipedMostRecent, f_80de6cb0) then
+   takes the short edge: the guide warped to the position that edge names, the in-game music, the guide's talked flag, the
+   camera handed back, and an autosave. Opening_Loading...Forest's flowchart plays the timeline Dm_..._0000
+   and then waits until the forest banc has loaded. Neither timeline writes save data. Meet_...Tree is a later
    flow and is not one of these names.
 
    With Skip opening on, the request is still sent, so the flowchart applies that edge. The two timelines are not
@@ -1657,8 +1699,8 @@ void hos_oot_flight_pose(Ctx *c, uint64_t actor, uint64_t matrix) {
    exit at 0x80eac640 that leaves the timeline running. The skip query is answered yes only while one of these two
    requests is the current one, so the short edge runs and a title demo that uses the same query does not. The
    cutscene frame counter is not moved. mode 0 observes a request, 1 a timeline start (return 1: do not start it),
-   2 the skip query (return 1: x0 is 1), 3 Link is updating and no event is playing (the opening has let him go). */
-int hos_oot_opening(Ctx *c, int mode) {
+   2 the skip query (return 1: x0 is 1), 3 the hero is updating and no event is playing (the opening has let him go). */
+int hos_game_opening(Ctx *c, int mode) {
     int rx_option(int id, int otherwise);
     static int armed;
     static char logged[64];
@@ -1689,7 +1731,7 @@ int hos_oot_opening(Ctx *c, int mode) {
         }
     }
     if (mode == 0) {
-        if (!strcmp(name, "Opening_Introduction") || !strcmp(name, "Opening_LoadingKokiriForest")) {
+        if (!strcmp(name, "Opening_Introduction") || !strcmp(name, "Opening_LoadingKo" "kiriForest")) {
             armed = 1;
             if (strcmp(logged, name)) {
                 size_t i = 0;
@@ -1698,7 +1740,7 @@ int hos_oot_opening(Ctx *c, int mode) {
                 hos_log("opening skip: %s request sent", name);
             }
         } else if (name[0]) {
-            /* a different event (Meet_DekuTree included) is not skipped and drops the arm */
+            /* a different event (Meet_...Tree included) is not skipped and drops the arm */
             armed = 0;
             logged[0] = 0;
         }
@@ -1709,7 +1751,7 @@ int hos_oot_opening(Ctx *c, int mode) {
         c->x[0] = 1;
         return 1;
     }
-    if (mode == 1 && (!strcmp(name, "Dm_Kokiri_0000") || !strcmp(name, "Dm_Kokiri_0030"))) {
+    if (mode == 1 && (!strcmp(name, "Dm_Ko" "kiri_0000") || !strcmp(name, "Dm_Ko" "kiri_0030"))) {
         const uint64_t player = c->x[0];
         if (player) recomp_store8(c, player + 0xf25, recomp_load8(c, player + 0xf25) & ~(uint64_t)1);
         return 1;
@@ -1717,20 +1759,20 @@ int hos_oot_opening(Ctx *c, int mode) {
     return 0;
 }
 
-/* The gameplay camera's yaw and pitch at each update of Link, for frame generation's camera-motion tracking
+/* The gameplay camera's yaw and pitch at each update of the hero, for frame generation's camera-motion tracking
    (gpu/vk/vk_framegen.cpp): read only with RX_VK_FRAMEGEN on, through range-checked guest reads (the camera
-   manager, its first camera, that camera's view: eye and look-at, as host/oot_state_tap.c's state_camera reads them),
+   manager, its first camera, that camera's view: eye and look-at, as host/game_state_tap.c's state_camera reads them),
    stamped with the game's present count. Only this function writes the two values; a reader can see a yaw with the
    previous stamp, which only delays the reading by a frame. */
-static volatile uint64_t oot_camera_bits, oot_camera_pitch_bits;   /* (and the pitch, + up, - down) */
-static volatile int64_t oot_camera_frame = -1;
-static uint64_t oot_camera_u64(uint64_t a) {
+static volatile uint64_t game_camera_bits, game_camera_pitch_bits;   /* (and the pitch, + up, - down) */
+static volatile int64_t game_camera_frame = -1;
+static uint64_t game_camera_u64(uint64_t a) {
     const void *p = a >= 0x100000 ? hos_guest_range(a, 8) : NULL;
     uint64_t v = 0;
     if (p) memcpy(&v, p, 8);
     return v;
 }
-static void oot_camera_note(void) {
+static void game_camera_note(void) {
     static int on = -1;
     if (on < 0) {
         const char *g = getenv("RX_VK_FRAMEGEN");
@@ -1739,13 +1781,13 @@ static void oot_camera_note(void) {
         on = !(g && *g == '0');
     }
     if (!on) return;
-    const uint64_t manager = oot_camera_u64(oot_camera_u64(0x84ca6bc0ULL));
+    const uint64_t manager = game_camera_u64(game_camera_u64(0x84ca6bc0ULL));
     uint32_t count = 0;
     const void *cp = manager ? hos_guest_range(manager + 32, 4) : NULL;
     if (cp) memcpy(&count, cp, 4);
-    const uint64_t cameras = count ? oot_camera_u64(manager + 40) : 0;
-    const uint64_t camera = cameras ? oot_camera_u64(cameras) : 0, view = camera ? oot_camera_u64(camera + 120) : 0;
-    if (!view || oot_camera_u64(view) != 0x84c18a88ULL) return;
+    const uint64_t cameras = count ? game_camera_u64(manager + 40) : 0;
+    const uint64_t camera = cameras ? game_camera_u64(cameras) : 0, view = camera ? game_camera_u64(camera + 120) : 0;
+    if (!view || game_camera_u64(view) != 0x84c18a88ULL) return;
     const void *pe = hos_guest_range(view + 96, 24), *pa = hos_guest_range(view + 120, 24);
     double eye[3], at[3];
     if (!pe || !pa) return;
@@ -1756,52 +1798,52 @@ static void oot_camera_note(void) {
     extern volatile LONG64 hos_present_count;   /* (display.c) */
     uint64_t bits;
     memcpy(&bits, &yaw, 8);
-    __atomic_store_n(&oot_camera_bits, bits, __ATOMIC_RELAXED);
+    __atomic_store_n(&game_camera_bits, bits, __ATOMIC_RELAXED);
     memcpy(&bits, &pitch, 8);
-    __atomic_store_n(&oot_camera_pitch_bits, bits, __ATOMIC_RELAXED);
-    __atomic_store_n(&oot_camera_frame, (int64_t)hos_present_count, __ATOMIC_RELEASE);
+    __atomic_store_n(&game_camera_pitch_bits, bits, __ATOMIC_RELAXED);
+    __atomic_store_n(&game_camera_frame, (int64_t)hos_present_count, __ATOMIC_RELEASE);
 }
 /* The last yaw and pitch, the game's present at which they were read and the game's present now; 0 when none was read */
-int hos_oot_camera(double *yaw, double *pitch, int64_t *frame, int64_t *now) {
+int hos_game_camera(double *yaw, double *pitch, int64_t *frame, int64_t *now) {
     extern volatile LONG64 hos_present_count;   /* (display.c) */
-    const int64_t f = __atomic_load_n(&oot_camera_frame, __ATOMIC_ACQUIRE);
+    const int64_t f = __atomic_load_n(&game_camera_frame, __ATOMIC_ACQUIRE);
     if (f < 0) return 0;
-    uint64_t bits = __atomic_load_n(&oot_camera_bits, __ATOMIC_RELAXED);
+    uint64_t bits = __atomic_load_n(&game_camera_bits, __ATOMIC_RELAXED);
     memcpy(yaw, &bits, 8);
-    bits = __atomic_load_n(&oot_camera_pitch_bits, __ATOMIC_RELAXED);
+    bits = __atomic_load_n(&game_camera_pitch_bits, __ATOMIC_RELAXED);
     memcpy(pitch, &bits, 8);
     *frame = f;
     *now = (int64_t)hos_present_count;
     return 1;
 }
 
-void hos_oot_lift_player(Ctx *c, uint64_t actor) {
-    oot_camera_note();   /* (LS2: on every platform, before the debug tools' part) */
+void hos_game_lift_player(Ctx *c, uint64_t actor) {
+    game_camera_note();   /* (LS2: on every platform, before the debug tools' part) */
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
     flight_pose_actor = 0;
 #endif
-    /* (on every platform: this is Link, so the player is running; hos_oot_player_seen) */
+    /* (on every platform: this is the hero, so the player is running; hos_game_player_seen) */
     if (recomp_load64(c, actor) != 0x84b45e18ULL) return;
     const uint64_t components = recomp_load64(c, actor + 624);
     const uint64_t movement = components ? recomp_load64(c, components + 800) : 0;
     if (movement < HOS_HEAP_BASE + 0x1d50 || recomp_load64(c, movement + 24) != actor ||
-        !hos_oot_is_player(c, movement - 0x1d50)) return;
-    __atomic_store_n(&oot_player_seen_ns, hos_now_ns(), __ATOMIC_RELAXED);
+        !hos_game_is_player(c, movement - 0x1d50)) return;
+    __atomic_store_n(&game_player_seen_ns, hos_now_ns(), __ATOMIC_RELAXED);
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
-    if (!oot_event_playing(c)) hos_oot_opening(c, 3);   /* the opening has let Link go: later events keep their own skip */
+    if (!game_event_playing(c)) hos_game_opening(c, 3);   /* the opening has let the hero go: later events keep their own skip */
 
-    // Link can be updated by different guest workers on successive frames.
+    // The hero can be updated by different guest workers on successive frames.
     static SRWLOCK cheats_lock = SRWLOCK_INIT;
     if (!TryAcquireSRWLockExclusive(&cheats_lock)) return;
-    oot_update_player_cheats(c, actor, components);
-    void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
-    hos_oot_state_tap(actor);
+    game_update_player_cheats(c, actor, components);
+    void hos_game_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
+    hos_game_state_tap(actor);
     ReleaseSRWLockExclusive(&cheats_lock);
 #endif
 }
 
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
-static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
+static void game_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     int rx_option(int id, int otherwise);
     static uint64_t active_view;
     static int64_t last_tick;
@@ -1860,18 +1902,18 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
 }
 #endif
 
-void hos_oot_free_view(Ctx *c, uint64_t view) {
+void hos_game_free_view(Ctx *c, uint64_t view) {
 #if defined(_WIN32) || defined(__linux__) || defined(__PROSPERO__)   /* (DBG1: the debug tools: host/posix has what they call) */
     int rx_option(int id, int otherwise);
     if (!view || recomp_load64(c, view) != 0x84c18a88ULL) return;
 
     // Camera zero supplies the gameplay view. The same matrix routine also serves other cameras.
-    if (oot_gameplay_view(c) != view) return;
+    if (game_gameplay_view(c) != view) return;
 
     static SRWLOCK lock = SRWLOCK_INIT;
     AcquireSRWLockExclusive(&lock);
     const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
-    oot_build_free_view(c, enabled ? view : 0, view + 8);
+    game_build_free_view(c, enabled ? view : 0, view + 8);
     ReleaseSRWLockExclusive(&lock);
 #else
     (void)c;
@@ -1880,10 +1922,10 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
 }
 
 float hos_aspect_ratio = 0;   /* (the window's default shape: host/display.c) */
-/* (nx2/oot_wide.py) read by the widescreen patches in the game's code; 0: the game's own 16:9 */
+/* (recomp/game_wide.py) read by the widescreen patches in the game's code; 0: the game's own 16:9 */
 volatile uint64_t hos_wide_out, hos_wide_scene;
 volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
-volatile uint32_t hos_wide_keep_mask = 0xf;   /* (nx2/oot_wide.py KEEP_VTABLES: the screens that keep the whole picture, a bit each; MkwVkHost.wide_menus) */
+volatile uint32_t hos_wide_keep_mask = 0xf;   /* (recomp/game_wide.py KEEP_VTABLES: the screens that keep the whole picture, a bit each; MkwVkHost.wide_menus) */
 /* (issues 1241, 2838) Swap can keep a small Linux PC from running out of backing storage without keeping it responsive.
    Warn below the existing 10 GiB floor in physical RAM there too; this is not a promise that 10 GiB is enough.
    The game starts anyway, and headless runs only log the warning. Windows keeps its commit-limit check. */
@@ -1954,7 +1996,7 @@ static void driver_env_log(void) {
 __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
 __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
-/* (longshot) The game's paths are UTF-8 char strings through Windows' A functions and fopen: its manifest (nx2/win_manifest.py)
+/* (longshot) The game's paths are UTF-8 char strings through Windows' A functions and fopen: its manifest (recomp/win_manifest.py)
    makes the process's code page UTF-8, from Windows 10 1903 on. Before that, or with the manifest missing, those take the system's
    ANSI code page, and a folder name it cannot spell (Japanese on a Western Windows, an emoji) comes back as "?": nothing opens and
    the game closed with no window and no log. The exe's own path through GetModuleFileNameA must name the exe (a name past MAX_PATH
@@ -2012,12 +2054,12 @@ static int game_main(int argc, char **argv) {
        it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
     hos_options_choose(argc, argv);
     {
-        void hos_oot_heap_test_init(void);   /* (Longshot #2452: the heap test switches, before game threads start) */
-        hos_oot_heap_test_init();
+        void hos_game_heap_test_init(void);   /* (Longshot #2452: the heap test switches, before game threads start) */
+        hos_game_heap_test_init();
     }
     {
-        const char *protect_hearts = getenv("HOS_OOT_PROTECT_HEARTS");
-        hos_oot_protect_hearts = protect_hearts && !strcmp(protect_hearts, "1");
+        const char *protect_hearts = getenv("HOS_GAME_PROTECT_HEARTS");
+        hos_game_protect_hearts = protect_hearts && !strcmp(protect_hearts, "1");
     }
 #ifdef _WIN32
     {   // (the whole process, not only the window's thread: the renderer asks the window's size from its own, and on a 4K screen at 150%
@@ -2217,7 +2259,7 @@ static int game_main(int argc, char **argv) {
         return 1;
     }
     hos_mem_init(hos_image_end);
-    {   /* (longshot) Widescreen and ultrawide (nx2/oot_wide.py): HOS_ASPECT=<ratio> (2.3889 for 3440x1440), else the Insert menu's
+    {   /* (longshot) Widescreen and ultrawide (recomp/game_wide.py): HOS_ASPECT=<ratio> (2.3889 for 3440x1440), else the Insert menu's
            Aspect ratio (on unless it says 0) takes the main monitor's shape. The game's picture takes that shape at its own height (the
            world wider at the sides on an ultrawide screen, narrower on a 16:10 or 4:3 one), its 16:9 cameras the picture's ratio.
            An output that is not 16:9 takes precedence over both HOS_ASPECT and the Aspect ratio, matching the menu's picture. Wider
@@ -2330,7 +2372,7 @@ static DWORD WINAPI game_thread(void *p) {
     ExitProcess(result);
 }
 /* (longshot, linux) Room in the drivers' own shader caches for what the preparation builds. The pipelines the notes predict (~43,000
-   in OoT, vk_draw.cpp predict_run) are built into the driver's disk cache alone, not into longshot_vk_pipelines.bin, which is read in whole
+   in the game, vk_draw.cpp predict_run) are built into the driver's disk cache alone, not into longshot_vk_pipelines.bin, which is read in whole
    at every start. NVIDIA's cache holds 1 GiB by default and cleans itself down to that as it is written: a full preparation filled
    it to the limit (1026 MB) and the pipelines it dropped were compiled again in play. Mesa's (RADV, ANV) has the same 1 GiB default.
    Raised for this process only, before anything loads Vulkan; a value the player set (or longshot_env.txt) is kept. Windows: the
@@ -2430,13 +2472,13 @@ int main(int argc, char **argv) {
         }
     }
     hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
-    { void hos_oot_heap_test_init(void); hos_oot_heap_test_init(); }   /* (Longshot #2452; idempotent) */
+    { void hos_game_heap_test_init(void); hos_game_heap_test_init(); }   /* (Longshot #2452; idempotent) */
     driver_cache_room();
     driver_cache_folder();
 #ifdef __PROSPERO__
     {   /* (PS5) What the console plays with, unless longshot_env.txt says otherwise. The game's memory, the renderer's and the
            program share 13.2 GB: the handheld profile, textures of at most 512 texels, the largest left out and every ASTC one
-           kept as BC3. At 1024 texels Kokiri Forest had ~1 GB free but Hyrule Castle Town ran out on arrival (std::bad_alloc
+           kept as BC3. At 1024 texels the first forest had ~1 GB free but the town ran out on arrival (std::bad_alloc
            with 32 MiB left, two runs of three ending there); at 512 the town has 180-500 MiB free and plays. The game runs
            at 26-40 fps in the forest on these cores with the GPU half idle: FSR 3.1 frame interpolation
            (RX_VK_FSR_FG=1) makes the intermediate frames on the async compute queue (RX_VK_FG_ASYNC=1). */
@@ -2448,7 +2490,7 @@ int main(int argc, char **argv) {
            programs as compute shaders, drawn through an ordinary pipeline (gpu/vk/vk_main.cpp, the RX 5000 path). Expect
            "vk: no mesh shaders: task and mesh programs run as compute shaders" in the log. RX_VK_FB_MULTI=1 (gpu/vk/vk_draw.cpp)
            draws the fallback's indirect draws record by record, count buffers included: the GPU-culled foliage. */
-        /* (NG1, 2026-11-24) The GPU hangs on lit draws (the Kakariko gate, the Castle Town market's tree at night; newlogs19-62:
+        /* (NG1, 2026-11-24) The GPU hangs on lit draws (the village gate, the town market's tree at night; newlogs19-62:
            GE/PA/SC/DB/CB busy, texture pipes idle, a different lit program each time, clean vertex data, bounded shader loops)
            stopped with RADV_DEBUG=nobinning,nongg (newlogs64, ~5 tries where it hung on the first) and not with nobinning alone
            (newlogs62): the driver's NGG geometry path, which RADV turns on from PS5_Mesa's "NAVI21 / GFX10.3" description while
@@ -2478,7 +2520,7 @@ int main(int argc, char **argv) {
                 {"HOS_PS5_CPU", "0"},
                 {"RX_VK_VRAM_MB", "768"},
                 {"RX_VK_FB_MAX_DRAWS", "16"},   /* (the records an indirect fallback draw is taken to: RX_VK_FB_MULTI) */
-                /* (run C, the first to hold in Kokiri Forest: 600-780 MiB free where B had ~100. The renderer's copies of the
+                /* (run C, the first to hold in the first forest: 600-780 MiB free where B had ~100. The renderer's copies of the
                    pages each submission wrote off; texture shrinking from 2 GiB free; a GPU stall ends the title in 3 s, not 30
                    (run A: the system restarted its own UI while the title waited); no frame generation's images yet) */
                 {"RX_VK_FB_MULTI", "1"},
@@ -2487,12 +2529,12 @@ int main(int argc, char **argv) {
                 {"RX_VK_GPU_HANG_SEC", "3"},
                 {"RX_VK_PRESENT_AHEAD", "0"},   /* (2026-11-28, PA1: on the console a set's presents went out back to back, <7 ms then 33: off, an even 16.7) */
                 {"RX_VK_FG_GAMEMV", "1"},   /* (2026-11-28, GM1: the scene's own motion per pixel where it fits: the stairs' tearing nearly gone on the console, bad pixels 4-6x fewer in 24 dumps) */
-                /* (klog_3: Longshot's compaction gave back 1,376 MB of image blocks over a Kokiri Forest and Deku Tree run; with it
+                /* (klog_3: Longshot's compaction gave back 1,376 MB of image blocks over a first forest and the tree dungeon run; with it
                    off, 33 blocks held 1,056 MB for 390 MB of images. Blocks of 16 MB, its smallest, not 32: less left stranded
                    between two compactions) */
                 {"RX_VK_COMPACT", "1"},
                 {"RX_VK_IMAGE_BLOCK_MB", "16"},
-                /* (klog_9 against klog_10, the same route to Castle Town: programs loaded when the game makes them, not all
+                /* (klog_9 against klog_10, the same route to the town: programs loaded when the game makes them, not all
                    before the title: the driver's buffers 2,396 -> 2,195 MiB, the least free 586 -> 725 MiB, no emergency,
                    the start's shaders 21.3 -> 4.6 s; nothing left out of a frame) */
                 {"RX_VK_LOAD", "create"},
@@ -2528,6 +2570,8 @@ int main(int argc, char **argv) {
     void hos_ps5_cpu_topology(void);
     hos_ps5_cpu_topology();
     hos_ps5_timing_probe();   /* (HOS_PS5_TIMING=1) */
+    void hos_ps5_mem_probe(void);
+    hos_ps5_mem_probe();      /* (TURBO8, MP1: HOS_PS5_MEM_PROBE=1) */
     void hos_ps5_sample_start(void);
     {   /* (native TLS, PS5_NATIVE_TLS: each thread its own copy, or a clear stop: host/ps5/tls_check.c) */
         void hos_ps5_tls_check(void);

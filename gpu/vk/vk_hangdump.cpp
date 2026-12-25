@@ -1,4 +1,4 @@
-// (EvilOOT) RX_VK_HANG_DUMP=<file>: a watchdog for freezes. When no frame has been presented for RX_VK_HANG_SEC seconds
+// (EvilO) RX_VK_HANG_DUMP=<file>: a watchdog for freezes. When no frame has been presented for RX_VK_HANG_SEC seconds
 // (default 20) after the first, every thread of the process is suspended in turn and its stack unwound with Windows'
 // own unwinder (the modules' .pdata); the return addresses go to <file> as module+offset, with the thread's name, once
 // all threads run again. longshot.map / longshot_vk.map turn the offsets into functions.

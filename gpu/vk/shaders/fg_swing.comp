@@ -1,14 +1,14 @@
 #version 450
 // (2026-12-17, LSG5) The frame halfway while the camera swings round: a 180 degree turn goes by in six of the game's frames, up to a
 // third of the picture from one to the next. The pictures alone cannot be followed over that (vk_lossless.cpp: Lossless Scaling's
-// shaders): beside the world rushing past, Link, whom the camera turns about, was seen through and stood left and right of himself.
+// shaders): beside the world rushing past, the hero, whom the camera turns about, was seen through and stood left and right of himself.
 // The game knows where all of it goes. So in these few frames nothing of the chain's is taken:
 //   pass 0 (now)  every pixel of the new frame carried halfway by its own motion: the nearest one there is kept, its motion with it
-//                 And where something bright moves (Navi): its glow is in no depth, and lies over the world where it is in each frame
+//                 And where something bright moves (the guide): its glow is in no depth, and lies over the world where it is in each frame
 //   pass 1 (then) the same for the frame before's still world: what the new frame hides or has out of its view
 //   pass 2 (made) the picture: what pass 0 says comes to a pixel, from both frames where both show it, else from the one that does
 //   pass 3 (keep) every frame, fg_guide.comp's pass 8 with one thing more: this frame's depth for the next one, the lowest bit set where
-//                 a figure is. Where it stood the next frame cannot tell, and half of Link would stay behind with the still world
+//                 a figure is. Where it stood the next frame cannot tell, and half of the hero would stay behind with the still world
 #ifndef PASS
 #define PASS 2
 #endif

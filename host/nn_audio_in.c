@@ -1,11 +1,11 @@
-/* (longshot) nn::audio's input streams: the microphone, as the ocarina's "play with your voice / an instrument" option uses it.
+/* (longshot) nn::audio's input streams: the microphone, as the flute's "play with your voice / an instrument" option uses it.
 
    The game lists the virtual input devices once at its start (ListVirtualInputDevices) and opens two input streams only if
    there is one: one on the default virtual device, one on the "true raw" one (GetTrueRawAudioInputDevice), both 48 kHz,
-   mono, 16-bit (its StreamFormat: {PcmInt16, 1 channel, 48000}). With the ocarina's microphone mode on it starts them
+   mono, 16-bit (its StreamFormat: {PcmInt16, 1 channel, 48000}). With the flute's microphone mode on it starts them
    (StartInputStream when GetInputStreamState is not 2), reads up to 256 frames a frame (GetInputStreamFilledFrameCount,
    ReadInputStream) and works the notes out itself. Without these the stubs listed no device: the game never opened a
-   stream, and the ocarina never heard anything.
+   stream, and the flute never heard anything.
 
    Here there is always one device of each kind (as on the console, whose microphone is always there). The started streams
    of one format share a source: one microphone opened once, through SDL3, or SDL2 as the Linux AppImage carries
@@ -364,7 +364,7 @@ HLE(_ZN2nn5audio41IsVirtualInputDeviceStreamFormatSupportedERKNS0_15AudioDeviceN
 
 /* OpenInputStream(InputStreamType *, void *work, size_t, const AudioDeviceName &, const StreamFormat &, int frames).
    StreamFormat: {SampleFormat, channel count, sample rate} (the game's: {2, 1, 48000}). (The overload with an
-   os::SystemEvent is not here: OoT does not import it, and a stub of it logs its first call, where an event never signalled
+   os::SystemEvent is not here: the game does not import it, and a stub of it logs its first call, where an event never signalled
    could leave a waiter blocked) */
 HLE(_ZN2nn5audio15OpenInputStreamEPNS0_15InputStreamTypeEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEi) {
     const uint64_t obj = ARG(0), name = ARG(3), format = ARG(4);

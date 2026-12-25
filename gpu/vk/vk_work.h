@@ -5,14 +5,26 @@
 #pragma once
 
 #include <atomic>
+#include <utility>
 
 #include "vk_loader.h"
 #include "vk_recorder.h"   // (RX_VK_RECORDER: each macro below calls its packer, which calls the driver directly when the recorder is off)
 #include "gpu_wait_stats.h"
+#include "barrier_lean.h"   // (TURBO5, GB1)
 
 namespace mkwvk {
 extern std::atomic<uint64_t> work_epoch;   // (vk_texture.cpp)
-inline void note_work() {
+// (TURBO1 Phase 0c, upstream #4224) A game dispatch whose barrier was left out, its own command not recorded yet.
+// Any renderer-internal GPU work recorded before the game's dispatch triggers the owed barrier first.
+extern thread_local bool dispatch_barrier_owed;
+void dispatch_owed_barrier();
+/// (2026-12-23, TURBO8 / GL1) While the GPU's work is timed (vk_gprof.h), on the thread that records it: each command outside a timed span is noted by its place
+/// in the code, so the report can say what the time between the spans went to (1.5 ms of 14.4 in the open field, turbo7.log)
+inline thread_local bool g_gprof_glue = false;
+void gprof_glue(const char* file, int line);   // (vk_gprof.cpp)
+inline void note_work(const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+    if (g_gprof_glue) [[unlikely]] gprof_glue(file, line);
+    if (dispatch_barrier_owed) [[unlikely]] dispatch_owed_barrier();
     // (an add, not a load and a store: a thread preempted between the two would store a stale count over another thread's, which could
     // make the count equal the one a barrier was recorded at with work recorded since, and the next barrier is left out for it)
     work_epoch.fetch_add(1, std::memory_order_relaxed);
@@ -20,11 +32,32 @@ inline void note_work() {
 /// (Longshot #2949 port, 2026-12-06) Every vkCmdPushConstants this thread records, counted: the draw path skips a push equal to its
 /// last one only while no other push came between (vk_draw.cpp push_constants), whichever pass made that one
 inline thread_local uint32_t g_push_epoch = 0;
+/// (2026-12-22, TURBO5 / GB1) RX_VK_BARRIER_LEAN (barrier_lean.h has the why and the rules): each command that writes memory or targets
+/// notes it for its command buffer's next barrier, and each barrier is recorded with the access masks the driver needs to be given
+int barrier_lean_mode();   // (vk_texture.cpp)
+inline thread_local barrier_lean::Slots g_barrier_slots;
+template <bool Memory, bool Targets, class F, class... A>
+inline void noted_call(F& f, VkCommandBuffer cmd, A&&... a) {
+    if (barrier_lean_mode()) {
+        barrier_lean::Since& s = g_barrier_slots.of(cmd);
+        s.memory |= Memory, s.targets |= Targets;
+    }
+    f(cmd, std::forward<A>(a)...);
+}
+inline void barrier_call(VkCommandBuffer cmd, const VkDependencyInfo* d) {
+    if (const int mode = barrier_lean_mode()) {
+        barrier_lean::Lean l;
+        d = barrier_lean::lean(d, mode, cmd, g_barrier_slots, l);
+        ::mkwvk::rec::rx_vkCmdPipelineBarrier2(cmd, d);
+        return;
+    }
+    ::mkwvk::rec::rx_vkCmdPipelineBarrier2(cmd, d);
+}
 } // namespace mkwvk
 
-#define vkCmdPipelineBarrier2(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdPipelineBarrier2(__VA_ARGS__))
-#define vkCmdBeginRendering(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdBeginRendering(__VA_ARGS__))
-#define vkCmdEndRendering(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdEndRendering(__VA_ARGS__))
+#define vkCmdPipelineBarrier2(...) (::mkwvk::note_work(), ::mkwvk::barrier_call(__VA_ARGS__))
+#define vkCmdBeginRendering(...) (::mkwvk::note_work(), ::mkwvk::noted_call<false, true>(::mkwvk::rec::rx_vkCmdBeginRendering, __VA_ARGS__))
+#define vkCmdEndRendering(...) (::mkwvk::note_work(), ::mkwvk::noted_call<false, true>(::mkwvk::rec::rx_vkCmdEndRendering, __VA_ARGS__))
 #define vkCmdDraw(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDraw(__VA_ARGS__))
 #define vkCmdDrawIndexed(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndexed(__VA_ARGS__))
 #define vkCmdDrawIndirect(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndirect(__VA_ARGS__))
@@ -36,17 +69,17 @@ inline thread_local uint32_t g_push_epoch = 0;
 #define vkCmdDrawMeshTasksIndirectCountEXT(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksIndirectCountEXT(__VA_ARGS__))
 #define vkCmdDispatch(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDispatch(__VA_ARGS__))
 #define vkCmdDispatchIndirect(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDispatchIndirect(__VA_ARGS__))
-#define vkCmdCopyBuffer(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdCopyBuffer(__VA_ARGS__))
-#define vkCmdCopyBufferToImage(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdCopyBufferToImage(__VA_ARGS__))
-#define vkCmdCopyImageToBuffer(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdCopyImageToBuffer(__VA_ARGS__))
-#define vkCmdCopyImage(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdCopyImage(__VA_ARGS__))
-#define vkCmdBlitImage(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdBlitImage(__VA_ARGS__))
-#define vkCmdResolveImage(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdResolveImage(__VA_ARGS__))
-#define vkCmdClearColorImage(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdClearColorImage(__VA_ARGS__))
-#define vkCmdClearDepthStencilImage(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdClearDepthStencilImage(__VA_ARGS__))
-#define vkCmdClearAttachments(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdClearAttachments(__VA_ARGS__))
-#define vkCmdFillBuffer(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdFillBuffer(__VA_ARGS__))
-#define vkCmdUpdateBuffer(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdUpdateBuffer(__VA_ARGS__))
+#define vkCmdCopyBuffer(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, false>(::mkwvk::rec::rx_vkCmdCopyBuffer, __VA_ARGS__))
+#define vkCmdCopyBufferToImage(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, true>(::mkwvk::rec::rx_vkCmdCopyBufferToImage, __VA_ARGS__))
+#define vkCmdCopyImageToBuffer(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, true>(::mkwvk::rec::rx_vkCmdCopyImageToBuffer, __VA_ARGS__))
+#define vkCmdCopyImage(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, true>(::mkwvk::rec::rx_vkCmdCopyImage, __VA_ARGS__))
+#define vkCmdBlitImage(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, true>(::mkwvk::rec::rx_vkCmdBlitImage, __VA_ARGS__))
+#define vkCmdResolveImage(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, true>(::mkwvk::rec::rx_vkCmdResolveImage, __VA_ARGS__))
+#define vkCmdClearColorImage(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, true>(::mkwvk::rec::rx_vkCmdClearColorImage, __VA_ARGS__))
+#define vkCmdClearDepthStencilImage(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, true>(::mkwvk::rec::rx_vkCmdClearDepthStencilImage, __VA_ARGS__))
+#define vkCmdClearAttachments(...) (::mkwvk::note_work(), ::mkwvk::noted_call<false, true>(::mkwvk::rec::rx_vkCmdClearAttachments, __VA_ARGS__))
+#define vkCmdFillBuffer(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, false>(::mkwvk::rec::rx_vkCmdFillBuffer, __VA_ARGS__))
+#define vkCmdUpdateBuffer(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, false>(::mkwvk::rec::rx_vkCmdUpdateBuffer, __VA_ARGS__))
 #define vkCmdBeginQuery(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdBeginQuery(__VA_ARGS__))
 #define vkCmdEndQuery(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdEndQuery(__VA_ARGS__))
 
@@ -87,11 +120,11 @@ inline thread_local uint32_t g_push_epoch = 0;
 #define vkCmdSetColorBlendEnableEXT(...) (::mkwvk::rec::rx_vkCmdSetColorBlendEnableEXT(__VA_ARGS__))
 #define vkCmdSetColorBlendEquationEXT(...) (::mkwvk::rec::rx_vkCmdSetColorBlendEquationEXT(__VA_ARGS__))
 #define vkCmdSetColorWriteMaskEXT(...) (::mkwvk::rec::rx_vkCmdSetColorWriteMaskEXT(__VA_ARGS__))
-#define vkCmdWriteBufferMarkerAMD(...) (::mkwvk::rec::rx_vkCmdWriteBufferMarkerAMD(__VA_ARGS__))
+#define vkCmdWriteBufferMarkerAMD(...) (::mkwvk::noted_call<true, false>(::mkwvk::rec::rx_vkCmdWriteBufferMarkerAMD, __VA_ARGS__))
 #define vkCmdSetCheckpointNV(...) (::mkwvk::rec::rx_vkCmdSetCheckpointNV(__VA_ARGS__))
 #define vkCmdWriteTimestamp2(...) (::mkwvk::rec::rx_vkCmdWriteTimestamp2(__VA_ARGS__))
 #define vkCmdResetQueryPool(...) (::mkwvk::rec::rx_vkCmdResetQueryPool(__VA_ARGS__))
-#define vkCmdCopyQueryPoolResults(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdCopyQueryPoolResults(__VA_ARGS__))
+#define vkCmdCopyQueryPoolResults(...) (::mkwvk::note_work(), ::mkwvk::noted_call<true, false>(::mkwvk::rec::rx_vkCmdCopyQueryPoolResults, __VA_ARGS__))
 
 // (RX_VK_RECORDER=defer) the calls that begin, end or reset command buffers, submit, present or wait, read back what the GPU did,
 // or let go of what recorded commands use: the thread's held packets reach the driver first (rec::boundary(): a relaxed load and

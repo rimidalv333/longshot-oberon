@@ -1,11 +1,11 @@
 #version 450
 // (2026-12-03, FX1, RX_VK_FG_FX=1) The game's additive effects in this frame's scene, for frame generation: glows, flames and
-// sparkles (a dead Poe's soul, Navi, torches, magic) are drawn additively without depth and have no motion of their own in the
+// sparkles (a dead ghost's soul, the guide, torches, magic) are drawn additively without depth and have no motion of their own in the
 // chain (particles, 109.log), so FSR 3.1 blended them at two places in the made frames. vk_draw.cpp marks each run of such draws
 // into the scene (vk_temporal.cpp temporal_fx_draw: the scene copied at a run's first draw and again where the run ends, 4 runs a
 // frame at most); this compares the two. A pixel the run lit is one made brighter (every channel at least what it was, less a
 // little; the brightest by more than abs_ + rel of it), grown by 2 render pixels (3 x 3 taps 2 apart) as a glow's edge fades.
-// (FX1b/FX1c, poe_soul.log: one snapshot for the whole frame took 66-95 % of the picture: a broad additive pass (begun by program
+// (FX1b/FX1c, ghost_soul.log: one snapshot for the whole frame took 66-95 % of the picture: a broad additive pass (begun by program
 // 04cc08bc7fb9aaa8) lit most of it. Each run is now judged alone: mode 0 counts its pixels; mode 1 adds them to the frame's mask
 // only if the run took no more than max_share of the picture, so a broad lighting or glow pass is left out and the small
 // effects are kept.) vk_framegen.cpp carries the mask in the HUD-less picture's alpha (fg_hudless.comp) and fg_hud_composite.comp

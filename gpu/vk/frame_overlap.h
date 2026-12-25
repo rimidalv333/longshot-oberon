@@ -5,7 +5,7 @@
 // The game waits once a frame, with no timeout, for the fence of the frame before's present, and only then says that its next
 // frame's data is written (the CPU signal the frame's work waits for). So the render thread gets a frame only once the GPU has
 // finished the one before, and the GPU has nothing to do until the new frame's first part is recorded: 2.4 ms of a 14.8 ms
-// frame on an RTX 3090 in Kokiri Forest.
+// frame on an RTX 3090 in the first forest.
 //
 // What each recording did is counted always (the `vk: frame overlap` log line):
 //  - it reads the game's memory at the GPU's time: a dispatch or a draw whose program follows pointers (the page table: a pool

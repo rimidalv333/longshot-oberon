@@ -5,8 +5,8 @@
 // RX_VK_READBACK_EARLY: on by default where the buffer pools have no VRAM mirror (integrated GPUs: the Steam Deck, AMD APUs,
 // Intel), off where they have one (discrete cards: their reads of GPU results go through the mirrors' write-back, and the
 // early path had nothing to do there, 0 reads on an RTX 3090). A value other than 0, off, false, no or empty turns it on
-// with mirrors too; 0 (or off, false, no, empty) turns it off. Measured: the Steam Deck OLED, Kokiri Forest at handheld
-// settings 15.70 -> 20.73 fps, Hyrule Field at 1280x800 14.98 -> 18.47; an RX 580 without mirrors +10 to 24%; the byte probe
+// with mirrors too; 0 (or off, false, no, empty) turns it off. Measured: the Steam Deck OLED, the first forest at handheld
+// settings 15.70 -> 20.73 fps, the open field at 1280x800 14.98 -> 18.47; an RX 580 without mirrors +10 to 24%; the byte probe
 // (RX_VK_LOG_EARLY_CHECK) found no read different from main's wait. What the probe cannot see: the game, let go at its
 // writer's part, writing memory a later part of the submission still reads in place (an exposure check, still to come).
 // Never, asked for or not, with the parallel replay (RX_VK_PARALLEL 2 or more: its segments' parts are not on the
@@ -29,6 +29,7 @@ struct Facts {
     const char* parallel = nullptr;   // (RX_VK_PARALLEL)
     bool render_thread = false;       // (the replay on the render thread)
     bool mirrors = false;             // (the buffer pools have a VRAM mirror: vk_memory.cpp mirror_on)
+    bool overlap = false;             // (OVL1 / TURBO4: RX_VK_OVERLAP or RX_VK_OVERLAP2 with render_thread: keep early part readbacks on)
 };
 enum Why { OFF_MIRRORS, ON_SWITCH, OFF_SWITCH, OFF_PARALLEL, OFF_RENDER_THREAD, ON_DEFAULT };
 
@@ -37,7 +38,7 @@ inline bool parallel(const char* par) { return par && atoi(par) >= 2; }
 inline Why choose(const Facts& f) {
     if (f.env && env_value_off(f.env)) return OFF_SWITCH;   // (an empty value is off too: env_on's reading)
     if (parallel(f.parallel)) return OFF_PARALLEL;
-    if (f.render_thread) return OFF_RENDER_THREAD;
+    if (f.render_thread && !f.overlap) return OFF_RENDER_THREAD;
     if (f.env) return ON_SWITCH;
     return f.mirrors ? OFF_MIRRORS : ON_DEFAULT;   // (unset: on where the pools have no mirror)
 }

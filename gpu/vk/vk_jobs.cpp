@@ -27,7 +27,7 @@ std::deque<Entry> queue;
 std::atomic<int> pending{0};
 bool started = false;
 
-// (a job that throws: the game ended at once ("approach Malon, crash": an exception escaped a worker, KERNELBASE's RaiseException
+// (a job that throws: the game ended at once ("approach the farm girl, crash": an exception escaped a worker, KERNELBASE's RaiseException
 // with no handler, 2026-11-08). Resource jobs publish failure before the exception is logged, so their waiters finish.)
 void run_guarded(std::function<void()>& fn) {
     try {

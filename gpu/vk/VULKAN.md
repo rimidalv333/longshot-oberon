@@ -90,7 +90,7 @@ What it took, in the order it blocked a picture:
   any draw. The fix is to stop guessing: `gpu/vk/vk_upload.cpp` now calls suyu's own `Tegra::Texture::UnswizzleTexture`
   and `Tegra::Texture::ASTC::DecompressSerial` (`gpu/third_party/suyu/video_core/textures/`), the exact pair the
   working WebGPU back end decodes with in rx_texture.cpp. Those two files are built into `mkw_vk.dll` now
-  (nx2/build.py `vk_sources()`, with suyu's root on the include path). The dumped map texture is pixel-crisp
+  (recomp/build.py `vk_sources()`, with suyu's root on the include path). The dumped map texture is pixel-crisp
   afterwards, "WORLD MAP" and the course names legible.
 - **Backface culling threw away every triangle.** The viewport is flipped with a negative height to turn NVN's
   +y-up NDC into Vulkan's y-down, which already reverses the screen-space winding, so NVN's front face maps
@@ -106,7 +106,7 @@ Not a race. The DLL's include path had suyu's root (`gpu/third_party/suyu`, adde
 `gpu/vk/eden`, so `#include "shader_recompiler/shader_info.h"` found suyu's copy, whose `Shader::Info` lacks Eden's
 `nvn_mesh_stage` and `uses_quad_shuffles`. Objects compiled before that change (Eden's recompiler) and after it
 (`vk_draw.cpp`) disagreed on the layout of `Info`, and the descriptor walk read a garbage vector at `this+0x238`. The
-object cache leaves `-I` folders out of its keys, which is why nothing rebuilt to show it. nx2/build.py now puts
+object cache leaves `-I` folders out of its keys, which is why nothing rebuilt to show it. recomp/build.py now puts
 Eden first and carries `-DMKWVK_INCLUDES=2` so the keys change with the order. (The "descriptor list is not host
 memory" guards added while chasing it refused every draw and are gone.)
 
@@ -121,7 +121,7 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   layer; 3D slices through `2D_ARRAY_COMPATIBLE`), storage. Uploaded at first use and again when the CPU wrote the
   storage (page write generations, `vk_memory.cpp`, from the host's soft write watch); not once the GPU wrote the
   image, unless the texture was finalized since. ASTC is decoded on the GPU by Eden's `astc_decoder.comp`
-  (`host_shaders/`, with the NS2 tiling), straight from the block-linear storage; other formats are unswizzled
+  (`host_shaders/`, with the console tiling), straight from the block-linear storage; other formats are unswizzled
   on the CPU into the staging memory. Huge textures leave out top levels (`RX_VK_TEX_MAX_DIM` 2048,
   `RX_VK_TEX_MAX_MB` 512: the terrain arrays are 8192 x 8192 x 68 ASTC, 24 GB as RGBA8). New images are cleared.
   An LRU budget (`RX_VK_VRAM_MB`, 4096, less when `VK_EXT_memory_budget` says the process is near its share).

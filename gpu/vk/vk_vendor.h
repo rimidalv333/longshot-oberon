@@ -22,13 +22,13 @@ struct VendorFacts {
 
 struct VendorFixes {
     // Out-of-bounds texel fetches answered with zero in the shader (emit_spirv_image.cpp EmitImageFetch). Vulkan leaves such a
-    // fetch undefined without robustImageAccess, which Longshot does not turn on; NVIDIA's GPUs (the NS2's among them)
+    // fetch undefined without robustImageAccess, which Longshot does not turn on; NVIDIA's GPUs (the original console's among them)
     // return zero (measured on an RTX 3090: every texture type, past each edge, the last level and the last sample). The ground fog's shader reads depth at points projected off screen near the edges, and on AMD (RX 9070) those
     // pixels took the other branch: a pale stepped box at the left, right and top edges. Every GPU but NVIDIA's. RX_VK_FETCH_BOUNDS
     bool fetch_bounds = false;
     // isnan(x) as a test of x's bits, not OpIsNan (emit_spirv_floating_point.cpp IsNan), for AMD's older Windows shader compiler
     // (the driver branch for RDNA 1 and 2, RX 5000 and RX 6000: its driverInfo names the "AMD proprietary shader compiler" where
-    // the RDNA 3 and 4 driver names LLPC; the test of driverInfo is totk-pc-recomp's vk_caps.c, MIT). Players of OoT ports on
+    // the RDNA 3 and 4 driver names LLPC; the test of driverInfo is totk-pc-recomp's vk_caps.c, MIT). Players of the game ports on
     // those cards saw black and white blocks where a NaN test did not hold. The colour outputs' NaN guard is such a test too.
     // RX_VK_NAN_BITS
     bool nan_bits = false;

@@ -1,5 +1,5 @@
 /* (linux) The part of the Win32 API Longshot's runtime and Vulkan back end use, on POSIX: host/posix is on the include
-   path of Linux builds only (nx2/build.py), so `#include <windows.h>` finds this file and the Windows code paths stay
+   path of Linux builds only (recomp/build.py), so `#include <windows.h>` finds this file and the Windows code paths stay
    as they are. Implemented in win32_posix.c (threads, events, fibers, files, memory, modules, exceptions, waveOut) and
    display_sdl.c (the window, keyboard, mouse).
 
@@ -215,7 +215,7 @@ void WakeByAddressAll(void *addr);
 static inline BOOL QueryPerformanceFrequency(LARGE_INTEGER *f) { f->QuadPart = 1000000000LL; return TRUE; }
 #ifdef __PROSPERO__
 /* (PS5) clock_gettime is a call into the system there, and the clock is read very often: the replay at every counter
-   report, the game through GetSystemTick (10% of one core in Hyrule Castle Town, most of it inside the replay, which
+   report, the game through GetSystemTick (10% of one core in the town, most of it inside the replay, which
    every submitting thread waits for). The processor's time stamp counter instead, in nanoseconds from CLOCK_MONOTONIC's
    value when it was first read (host/ps5/win32_ps5.c). */
 extern uint64_t hos_ps5_tsc0, hos_ps5_tsc_mult;

@@ -3,16 +3,16 @@
    smoothing and no top speed, in place of the mouse as the right stick (nn_hid.c's mouse_stick).
 
    Where the angles are: the player camera's update, f_80644c80 (a virtual method, the camera in x0), calls
-   hos_mouse_camera first (nx2/oot_patches.py, patch_mouse_camera), on the game's thread, once a frame while that camera
+   hos_mouse_camera first (recomp/game_patches.py, patch_mouse_camera), on the game's thread, once a frame while that camera
    runs. The camera holds its pitch limits at +0x178 ({-85, 89} in the field), its pitch at +0x18c and its yaw at +0x1a4.
    The game turns them by the right stick in f_80649c10 (yaw, wrapped at 180) and f_8064b770 (pitch, within the limits),
    which f_80644c80 calls only while the stick is out of its dead zone (found with hardware write watchpoints on the two
-   angles in Kokiri Forest). Yaw falls as the view turns right and pitch rises as it tilts down.
+   angles in the first forest). Yaw falls as the view turns right and pitch rises as it tilts down.
 
-   The camera's state at +0x204 is 3 while it follows Link by itself, and then it eases the pitch back toward its rest and,
-   as Link walks, turns the yaw back behind him; the right stick makes it 4 (the player's), where the angles stay. The
-   mouse does not move the stick, so the game's follow kept easing the view back toward Link's: after a while of playing,
-   the camera drifted to where Link faced. So the angles the mouse chose are the host's own (target_yaw and target_pitch
+   The camera's state at +0x204 is 3 while it follows the hero by itself, and then it eases the pitch back toward its rest and,
+   as the hero walks, turns the yaw back behind him; the right stick makes it 4 (the player's), where the angles stay. The
+   mouse does not move the stick, so the game's follow kept easing the view back toward the hero's: after a while of playing,
+   the camera drifted to where the hero faced. So the angles the mouse chose are the host's own (target_yaw and target_pitch
    below), put back into the camera every frame: the camera's update still runs inside the frame -- its easing, its
    follow, its collision -- but what it does to the angles never adds up over the frames. The game's own right stick is
    let through: while the camera's keys or a pad turn it (nn_hid.c, hos_mouse_native_stick), its angles become the mouse's
@@ -48,7 +48,7 @@ extern double hos_mouse_sens;
 enum { LIMITS_AT = 0x178, PITCH_AT = 0x18c, YAW_AT = 0x1a4, STATE_AT = 0x204 };
 #define LIVE_NS 150000000LL   /* (the hook ran this recently: the camera takes the mouse) */
 #define DEG_PER_COUNT 0.1
-/* (the camera's state at +0x204: 3 while it follows Link by itself, where the right stick takes it over, 4 the player's) */
+/* (the camera's state at +0x204: 3 while it follows the hero by itself, where the right stick takes it over, 4 the player's) */
 #define STATE_FOLLOWS 3
 #define STATE_PLAYER 4
 
@@ -103,7 +103,7 @@ static int free_look(void) {
 }
 
 /* The Controls row "Disable camera centering" (option 45), independent of the mouse mode. The game's state-3 yaw-follow
-   branch asks before it runs (nx2/oot_patches.py); 0 keeps the stock behavior, including without a renderer. (#2617 took it
+   branch asks before it runs (recomp/game_patches.py); 0 keeps the stock behavior, including without a renderer. (#2617 took it
    out with its rewrite of this file; the lifted game still calls it, and the link failed without it) */
 int hos_disable_camera_centering(void) { return rx_option(45, 0); }
 
@@ -116,11 +116,11 @@ void hos_mouse_native_free(int free) { InterlockedExchange(&game_free, free ? 1 
    mouse both turn the camera instead of undoing each other. */
 void hos_mouse_native_stick(int held) { InterlockedExchange(&stick_held, held ? 1 : 0); }
 
-/* f_80644c80's first line (nx2/oot_patches.py): cam is the player camera, the game's thread */
+/* f_80644c80's first line (recomp/game_patches.py): cam is the player camera, the game's thread */
 void hos_mouse_camera(uint64_t cam) {
     if (!cam || !native_on() || !looks_like_camera(cam)) return;
-    /* Only while it is the view: following Link (3) or turned by the player (4). Aiming the slingshot in first person
-       leaves this camera updating with its state 0 while another one draws (traced at Hyrule Castle); shops are reported
+    /* Only while it is the view: following the hero (3) or turned by the player (4). Aiming the slingshot in first person
+       leaves this camera updating with its state 0 while another one draws (traced at the castle); shops are reported
        the same. In any other state the mouse is the right stick, which those views turn by (the hook counts as not
        run, so hos_mouse_native gives -1) */
     uint32_t state;
@@ -170,7 +170,7 @@ void hos_mouse_camera(uint64_t cam) {
             hos_log("mouse native: %lld moves applied; pitch %.2f yaw %.2f", applied, target_pitch, target_yaw);
     }
     /* (put back every frame: the camera eases and follows by itself inside one, but none of that adds up to a view that
-       drifts back toward Link while the mouse is the camera) */
+       drifts back toward the hero while the mouse is the camera) */
     putf(cam + YAW_AT, target_yaw), putf(cam + PITCH_AT, target_pitch);
 }
 

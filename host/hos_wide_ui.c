@@ -6,7 +6,7 @@
 
    The game's 2D layouts keep their panes in an array (the layout's +0x100, 0xb0 bytes each). f_8154cab0 makes a pane's
    final 3x4 transform (+0x28, the translation at +0x4c) from its own position, scale and rotation and its parent's
-   transform, only when the pane is marked for it (dirty bit 6, f_8154caa0). nx2/oot_wide.py calls in here:
+   transform, only when the pane is marked for it (dirty bit 6, f_8154caa0). recomp/game_wide.py calls in here:
 
    - hos_wide_ui_parent: the parent f_8154cab0 multiplies by (0 for none), on the thread that is making the transform
    - hos_wide_ui_placed: the transform just stored. A layout's root pane is noted (its kind, by its layout's name), and
@@ -50,10 +50,10 @@ static const float SIDE = 1100.0f;          /* (a group centred further out than
 static const float CROSS = 0.25f;           /* (a pane with less than this share across the centre belongs to one side) */
 static const float SIZE_CAP = 960.0f;       /* (wider panes count by their origin only: glows, hit boxes, backdrops) */
 
-volatile uint32_t hos_wide_ui_force;   /* (read by nx2/oot_wide.py's site in f_8154caa0) */
+volatile uint32_t hos_wide_ui_force;   /* (read by recomp/game_wide.py's site in f_8154caa0) */
 static volatile int ui_on;
 
-/* Every 2D screen not kept whole (nx2/oot_wide.py HUD) draws with the UI projection's across and up rows times hos_ui_qx,
+/* Every 2D screen not kept whole (recomp/game_wide.py HUD) draws with the UI projection's across and up rows times hos_ui_qx,
    hos_ui_qy (0 before the first present: hos_wide_squeeze across then). The HUD's layouts, by their root layout's name
    (HUD_LAYOUTS), are placed for the screen's shape: ui_ex the canvas units a side pane moves out (less than 0: in, on a
    screen narrower than the HUD's 16:9 canvas), ui_ey the same up and down, ui_wx a spanning pane's width factor. Every
@@ -175,14 +175,14 @@ enum { RULE_NONE, RULE_KEEP, RULE_KEEP_LOOK, RULE_WIDEN, RULE_LEFT, RULE_RIGHT, 
        /* (RULE_SLIDE: a pane the game slides in from beside its parent, planned where it comes to rest) */
 
 static const char *const WORLD_LAYOUTS[] = {"PlayerStatus3D_00", "Pointer_00", "BalloonMessage_00"};
-/* (layouts of screens nx2/oot_wide.py keeps whole (KEEP_VTABLES): their canvas already spans the screen, so nothing in
+/* (layouts of screens recomp/game_wide.py keeps whole (KEEP_VTABLES): their canvas already spans the screen, so nothing in
    them moves or widens. The item wheel's background picture widened to 5160 units mapped its capture over 3840 / 5160
    of the screen, black at the sides) */
 static const char *const WHOLE_LAYOUTS[] = {"ShortCutBG_00", "EventFade_00"};
 /* (held where the game puts them, at the HUD's size: never moved, never made smaller. The text box's choices, which sit over
    Talk_00's box: fitted as a menu's on a narrower screen they came out at another scale than the box) */
 static const char *const HELD_LAYOUTS[] = {"MessageDialog_00"};
-/* (the HUD's root layouts: the hearts, magic, rupees and buttons; the place's name; the minimap (the pause menu's map page is
+/* (the HUD's root layouts: the hearts, magic, coins and buttons; the place's name; the minimap (the pause menu's map page is
    the same layout: drawn as a menu's while it shows, as_menu); the text box and its button guide ("Hide", "Conversation
    Log"), which stands where the minimap was; and the ones placed from the world, never moved. Kept the size of a picture
    over the whole screen: the fades and the system overlay, kept whole by their screens) */

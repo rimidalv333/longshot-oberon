@@ -4,7 +4,7 @@
    port (sceAudioOut, 48 kHz stereo 16-bit). Everything that reads these (host/posix/display_sdl.c, host/pad_sdl.c,
    win32_posix.c's waveOut) is the Linux build's, unchanged. No keyboard or mouse on the console here.
    (Longshot Oberon, 2026-12-06) The DualSense's microphone (host/ps5/ps5_mic.h, PS5_Grapnel's, through sceAudioIn: the
-   ocarina by voice; HOS_PS5_MIC=0 off) and its motion sensors (host/ps5/platform.c: motion aiming; HOS_PS5_MOTION=0 off),
+   flute by voice; HOS_PS5_MIC=0 off) and its motion sensors (host/ps5/platform.c: motion aiming; HOS_PS5_MOTION=0 off),
    both under the menu's own rows (Microphone, Motion controls), as SDL's are on a PC.
 
    HOS_PS5_DISPLAY=<width>x<height>: the display mode (3840x2160, 2560x1440 or 1920x1080; default 1920x1080, the size
@@ -41,6 +41,12 @@ void hos_sdl_identity(const char *name, const char *app_id) { (void)name, (void)
 
 /* ---- the display ---- */
 static int mode_w = 1920, mode_h = 1080, mode_mhz = 59940;
+/* (2026-12-24, FG120) The rate the console's output runs at. The title declares a high frame rate (sce_sys/param.json attribute3, bit 6); where the screen
+   and the console's settings take 120 Hz the driver switches the output to 119.88 Hz when the modes are first asked for, and lists that rate beside each
+   size's 59.94. The surface keeps the 59.94 Hz mode and the game its pace (hos_sdl_refresh_mhz); a flip is at any refresh of the output. On a screen
+   with a variable refresh a flip is shown as it comes, 48 to 120 a second. Frame generation asks this (gpu/vk/vk_main.cpp display_refresh_mhz) */
+static int out_mhz = 59940;
+int hos_sdl_output_mhz(void) { return out_mhz; }
 static void mode_wanted(void) {
     static int done;
     if (done) return;
@@ -126,6 +132,7 @@ int hos_sdl_vulkan_surface(void *window, void *instance_p, void *surface_out) {
     for (uint32_t i = 0; i < n; i++) {
         const VkDisplayModeParametersKHR *p = &modes[i].parameters;
         hos_log("ps5: display mode %ux%u at %u mHz", p->visibleRegion.width, p->visibleRegion.height, p->refreshRate);
+        if ((int)p->refreshRate > out_mhz) out_mhz = (int)p->refreshRate;
         if ((int)p->visibleRegion.width != mode_w || (int)p->visibleRegion.height != mode_h) continue;
         if (pick < 0 || (p->refreshRate < 61000 && modes[pick].parameters.refreshRate >= 61000)) pick = (int)i;
     }
@@ -144,6 +151,8 @@ int hos_sdl_vulkan_surface(void *window, void *instance_p, void *surface_out) {
     ci.imageExtent = p->visibleRegion;
     const VkResult r = vkCreateDisplayPlaneSurfaceKHR(instance, &ci, NULL, (VkSurfaceKHR *)surface_out);
     hos_log("ps5: display %dx%d at %d mHz: surface %d", mode_w, mode_h, mode_mhz, (int)r);
+    hos_log(out_mhz > 100000 ? "ps5: the console's output runs at %d mHz: frame generation can go to 120 (FG120, the menu's row)"
+                             : "ps5: the console's output runs at %d mHz: no 120 Hz on this screen or in the console's settings (FG120)", out_mhz);
     return r == VK_SUCCESS;
 }
 
@@ -253,7 +262,7 @@ int hos_sdl_audio_channels(void) { return 2; }
 
 /* ---- (2026-12-06) the microphone: player 1's DualSense's, through sceAudioIn (host/ps5/ps5_mic.h, after PS5_Grapnel v0.2.1's
    host/posix/hos_sdl_ps5.c). The list has one microphone, "DualSense microphone", while player 1's controller is there; the
-   default (id 0) is the same one. Whether the game listens is its own: the menu's Microphone row and the ocarina's mode
+   default (id 0) is the same one. Whether the game listens is its own: the menu's Microphone row and the flute's mode
    (host/nn_audio_in.c). HOS_PS5_MIC=0: none, the game told no recording device is there; HOS_PS5_MIC_TYPE=0: the voice-chat
    port type tried before the general one ---- */
 int sceUserServiceGetInitialUser(int32_t *user_id);

@@ -33,8 +33,14 @@ void gprof_run(VkCommandBuffer cmd, uint64_t key);
 void gprof_count(const char* what, uint64_t key);
 /// The slot's work completed: its spans are added to the totals
 void gprof_collect(int slot);
+/// (2026-12-23, TURBO8 / GL1) The report also lists the time between the spans by the commands recorded there, each by its line in the code (vk_work.h note_work)
 /// Every 120 presents (frames of them): every 600, the report
 void gprof_report(int frames);
+/// (2026-12-22, TURBO5 / DIAG1) The timing on for a while only (RX_VK_DIAG=1): from the next recording on, or off again; and its report once
+/// the frames timed have come back, with where the time between the spans went
+void gprof_window(bool on);
+void gprof_report_soon();
+void gprof_present();   // (once a present)
 
 /// A span of a scope: closed by the destructor with its label (items and bytes set while it is open)
 struct GprofSpan {

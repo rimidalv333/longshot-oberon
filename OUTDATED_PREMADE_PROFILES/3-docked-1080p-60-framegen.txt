@@ -5,7 +5,7 @@
 
 # ==== PROFILE: docked 1080p, 30 fps, frame generation to 60 ====
 # the game's docked profile at a real 1920x1080: 3D at 1920x1080 (FSR 3.1 as anti-aliasing), sent to the TV at 1080p.
-# Uses ~130-450 MB more memory than handheld, and frame generation adds its own: watch for blurry textures in Castle Town
+# Uses ~130-450 MB more memory than handheld, and frame generation adds its own: watch for blurry textures in the town
 HOS_HANDHELD=0
 HOS_OUTPUT_RES=1920x1080
 HOS_PS5_DISPLAY=1920x1080

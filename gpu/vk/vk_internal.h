@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "look_ahead.h"
 #include "vk_loader.h"
 #include "vk_api.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
@@ -203,7 +204,7 @@ struct IntelDriverGate {
 /// (vk_shader.cpp make_profile / host_info, the translator's ssbo_align_mask; vk_draw.cpp's descriptor writer). At least 16
 /// bytes, whatever the device allows: the translator reads 8- and 16-byte accesses through vector views (offset >> 3, >> 4),
 /// exact only while a binding starts on a 16-byte boundary. At AMD's 4 bytes an aligned access could start at any word of the
-/// binding and the view read the vector before it: OoT's light colours shifted (green lighting, cyan sky). Found for Lichii
+/// binding and the view read the vector before it: the game's light colours shifted (green lighting, cyan sky). Found for Lichii
 /// (zortos293/Lichii#295, Fritchii 57ed438cd, from Matt Artist and sharkiix); NVIDIA's own alignment is 16 already
 inline uint64_t storage_binding_align() {
     return dev.props.limits.minStorageBufferOffsetAlignment > 16 ? dev.props.limits.minStorageBufferOffsetAlignment : 16;
@@ -237,6 +238,169 @@ BufferRef gpu_buffer_if_imported(uint64_t gpu, uint64_t size);   // (2026-12-02,
 /// A range as a binding of the replay sees it: the pool's VRAM mirror when it has one (vk_memory.cpp), else the
 /// imported pool. written: the GPU may write it (copied back to guest memory at the submission's end).
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written);
+// (TURBO1 Phase 0b, upstream #4274) Pool-wide read-only span cache for O(1) vertex/index/UBO/SSBO binds.
+struct ReadSpan {
+    uint64_t lo = 0, hi = 0;
+    uint64_t stamp = 0;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceAddress address = 0;
+    bool valid(uint64_t gpu, uint64_t size, uint64_t cur_stamp) const {
+        return buffer != VK_NULL_HANDLE && stamp == cur_stamp && gpu >= lo && gpu <= hi && size <= hi - gpu;
+    }
+    BufferRef at(uint64_t gpu, uint64_t size) const {
+        const uint64_t off = gpu - lo;
+        return {buffer, off, size, address ? address + off : 0};
+    }
+};
+BufferRef gpu_buffer_bind_span(uint64_t gpu, uint64_t size, ReadSpan* span_out);
+// (TURBO1 Phase 1) Lock-free / mutation-free read-only buffer bind & memory read for parallel pre-resolve workers.
+BufferRef gpu_buffer_bind_readonly(uint64_t gpu, uint64_t size);
+bool memory_read_as_submitted_readonly(uint64_t gpu, void* dst, uint64_t n);
+bool memory_recently_cpu_written(uint64_t gpu, uint64_t size);
+// (TURBO1 Phase 2: RX_VK_OVERLAP2) Safe early game release + bounded host-cached snapshot ring.
+void memory_overlap_set_active(bool on);
+bool memory_overlap_active();
+bool memory_overlap_room_ok();
+void memory_overlap_recording_begin(uint64_t value, uint64_t completed_v);
+void memory_overlap_recording_end(uint64_t value);
+BufferRef memory_overlap_snap_bind(uint64_t gpu, uint64_t size, uint64_t align, bool is_ubo);
+void memory_overlap_log_stats();
+uint64_t memory_overlap_last_gpu_write_part();
+// (2026-12-22, TURBO5 / CO1: RX_VK_OVERLAP2=4, console_order.h) the replay's thread: the end of a frame's binds (its present is
+// recorded), the pages the CPU's signal brings (before its capture is taken), and a bind of guest memory for reading: a copy where
+// the game changes the range while the GPU may still read it, nothing (bind it where it is) else. geometry: its memo lasts past the draw
+void memory_co_start();
+void memory_co_frame_end(uint64_t value);   // (value: the present's)
+void memory_co_window();
+// (2026-12-22, TURBO6 / D2) the pages the game wrote between its signal and its wait for fence f. The first two on the thread that waits:
+// whether that frame's binds were noted, and the pages (marked written since the signal's capture; the marks are left for the next one)
+bool memory_co_late_wanted(uint64_t f);
+bool memory_co_peek(std::vector<uint32_t>& pages);
+void memory_co_late_window(uint64_t f, const std::vector<uint32_t>& pages);
+void memory_co_log(double frames);
+/// (TURBO8, RUN1) The bytes of a copy the binds above made, null when the range is none
+const uint8_t* memory_co_bytes(VkBuffer buffer, uint64_t offset, uint64_t size);
+extern bool g_co_watch;   // (a page is learned, or this frame's binds are noted)
+BufferRef memory_co_bind_slow(uint64_t gpu, uint64_t size, uint64_t align, bool geometry);
+/// (TURBO5, CO2) Whether the replay reads the game's memory as it is (vk_memory.cpp co_live)
+bool memory_live_reads();
+/// (2026-12-22, TURBO5 / PF1) RX_VK_PREFETCH (on with RX_VK_TURBO=1): what a draw will read of the game's memory is fetched as it is bound. The replay
+/// reads a few words of a draw's uniform buffers itself (its bindless handles, its storage buffers' addresses), and the game's threads
+/// wrote them on the other four cores: each was a wait on memory of 150 ns and more. The two lines last read of each stage's
+/// each uniform buffer slot are fetched when another buffer is bound there; the draw comes ~1 us later
+bool bind_prefetch_on();   // (vk_replay.cpp)
+bool push_packed_on();     // (TURBO5, PW1: vk_draw.cpp)
+inline uint8_t g_ubo_hot[8][16][2]{};   // ([stage][slot]: 64-byte lines read, + 1; 0: none. The replay's thread writes and reads it)
+inline void ubo_hot_note(int stage, uint32_t bank, uint32_t offset) {
+    if (bank < 3 || bank >= 3 + 16 || (unsigned)stage >= 8 || offset >= 254 * 64) return;
+    const uint8_t line = (uint8_t)((offset >> 6) + 1);
+    uint8_t* h = g_ubo_hot[stage][bank - 3];
+    if (h[0] == line || h[1] == line) return;
+    h[1] = h[0], h[0] = line;
+}
+extern bool g_co_note;           // (TURBO6, CB1: vk_memory.cpp)
+extern uint64_t g_co_near[256];
+// (2026-12-22, TURBO7 / LA1: look_ahead.h) what the draw being made touches of its program's, noted while its recipe is made (vk_replay.cpp; the
+// replay's thread)
+extern look_ahead::Table* g_la;   // (null: off)
+extern bool g_la_learn;
+void bank_words_counts(int64_t* asked, int64_t* found, int64_t* wrong);   // (TURBO7, BW1: vk_draw.cpp; for the log, on the replay's thread)
+// (2026-12-22, TURBO8 / HT1: read_ahead.h) the texture memo of the replay's thread, as the reader asks the cache for it (vk_draw.cpp): the memo shared (the
+// replay's thread, once); the entries of these handles on their way, at[]: which they are, how many; and one's texture
+void draw_runs_log(double frames);   // (TURBO8, RUN1: vk_draw.cpp; the replay's thread)
+void draw_runs_present(int64_t present);
+void tex_memo_share();
+int tex_memo_ahead(const uint64_t* handles, int n, uint16_t* at);
+void tex_memo_ahead_texture(uint32_t at);
+#define LA_NOTE(p, n) do { if (::mkwvk::g_la_learn) [[unlikely]] ::mkwvk::g_la->note((p), (n)); } while (0)
+// (2026-12-22, TURBO7 / UC1) RX_VK_CO_2D: while g_co_all, everything a draw or dispatch reads that the CPU may have written is bound as a copy
+// made at its recording: a draw with no depth target (the interface, the small pictures it keeps, the passes after the scene) and the
+// dispatches after one. D2 lets the game write its next frame while the GPU draws the one before the last, and the interface is what
+// it writes first and what the GPU draws last: a page not learned yet gave a wrong picture once, and a plate, a heart or a button
+// drawn into a picture of its own kept it. D3: the newest part that did read (or write) the game's memory where it lies
+extern bool g_co_all;
+extern bool g_co_quiet;          // (a bind of memory nothing writes: not noted below)
+extern uint64_t g_co_part;       // (the part being recorded)
+extern std::atomic<uint64_t> g_co_in_place_part;
+void memory_co_all(bool on);     // (the replay's thread)
+extern uint64_t g_co_in_place_n;   // (times noted; the replay's thread reads it)
+// (what the newest one was, for the log: the last of a frame is what the game waits for)
+enum CoWhy : uint8_t { kCoDraw, kCoDispatch, kCoWrite, kCoRead, kCoBuffer, kCoPage, kCoGpuOwn, kCoBare, kCoTexels, kCoUnsized, kCoIndirect, kCoPointers, kCoFog, kCoWhyCount };
+struct CoLast { uint8_t why; uint64_t at; };
+extern CoLast g_co_in_place_last;
+/// The stream's own writes that end up in the game's memory: an event's value (what waits for it asks for that value or a later one) and the uniform
+/// updates (the CPU writes no bytes the stream does: a frame's would meet the stream's of the frame before, still on the GPU, on
+/// the console too). They wait for nothing of the game's next frame and are not noted
+extern bool g_co_silent;
+/// (2026-12-22, TURBO8 / UC2) RX_VK_CO_DISPATCH=1: every buffer up to 64 KB, as TURBO7. While g_co_small, UC1 copies a buffer over 1 KB only when the CPU has
+/// written it in the last seconds: the dispatches', whose tables stay as they are for good (the copies went from 450 KB a frame to 1.4-2.8 MB with
+/// UC1, most of it theirs). The interface's own buffers, which do change after long, are read by draws
+extern bool g_co_small;
+struct CoSmall {
+    CoSmall() {
+        static const bool on = [] { const char* e = getenv("RX_VK_CO_DISPATCH"); return !(e && *e == '1'); }();
+        g_co_small = on;
+    }
+    ~CoSmall() { g_co_small = false; }
+};
+struct CoSilent {
+    const bool was = g_co_silent;
+    CoSilent() { g_co_silent = true; }
+    ~CoSilent() { g_co_silent = was; }
+};
+/// (2026-12-23, TURBO10 / D5) Whether the scene's last draw of this frame is over, by the frame before (the replay's thread: vk_replay.cpp); and the culling's two
+/// blocks, which the GPU writes at a frame's end and the game waits for where it reads them (any thread notes them; vk_memory.cpp)
+bool co_scene_over();
+extern std::atomic<uint64_t> g_co_known[8];
+void memory_co_known(uint64_t guest);
+inline bool memory_co_is_known(uint64_t gpu, uint64_t size) {
+    for (const auto& k : g_co_known)
+        if (const uint64_t g = k.load(std::memory_order_relaxed); g && g - gpu < size) return true;
+    return false;
+}
+inline void memory_co_in_place(CoWhy why, uint64_t at) {
+    if (g_co_silent) return;
+    g_co_in_place_n++, g_co_in_place_last = {why, at};
+    if (g_co_in_place_part.load(std::memory_order_relaxed) != g_co_part) g_co_in_place_part.store(g_co_part, std::memory_order_relaxed);
+}
+/// (2026-12-24, TURBO11 / GM1) binds of a page learned (CO1) made as copies, counted; and whether a range has such a page. The replay's thread
+extern uint64_t g_co_learned_binds;
+bool memory_co_learned(uint64_t gpu, uint64_t size);
+/// (2026-12-24, TURBO11: spirv_lean.h) RX_VK_SPV_LEAN=<n>, what is done to the translated shaders on their way to the driver, the sum of 1 (pointer loads by the page table
+/// alone), 2 (a pixel shader's lights from their buffer), 4 (signs), 8 (perspective); all by default, 0: none, as before. And a module's code made so, in ci
+/// (kept holds it); and the stamp the pipelines' files are good for, the folder they are in
+uint32_t spirv_lean_passes();
+void spirv_lean_code(VkShaderModuleCreateInfo& ci, std::vector<uint32_t>& kept);
+uint64_t pipe_files_stamp();
+std::string pipe_files_path(const char* name);
+void spirv_lean_log();
+/// gpu_buffer_bind for reading, of a range the CPU writes at times (a copy while g_co_all) and of a mesh it seldom does
+BufferRef memory_co_read_bind(uint64_t gpu, uint64_t size);
+BufferRef memory_co_mesh_bind(uint64_t gpu, uint64_t size);
+inline BufferRef memory_co_bind(uint64_t gpu, uint64_t size, uint64_t align, bool geometry) {
+    if (!g_co_watch) return {};
+    // (CB1: most binds are of a page or two with no learned page near them)
+    if (!g_co_note && !g_co_all && size && size <= 0x4000 && gpu < (1ull << 40)) {
+        uint64_t near = 0;
+        for (uint64_t p = gpu >> 12, e = (gpu + size - 1) >> 12; p <= e; p++) near |= g_co_near[p >> 6 & 255] >> (p & 63);
+        if (!(near & 1)) return {};
+    }
+    return memory_co_bind_slow(gpu, size, align, geometry);
+}
+// (2026-12-22, TURBO8 / SC1) How many of a stage's places for uniform buffers, storage buffers, textures, samplers and images the game has ever bound (by
+// the stream: vk_replay.cpp): past them every state is as it was made. Most of a state is such places, and a state that is kept (each of the
+// foliage's waiting draws: vk_draw.cpp state_copy) is copied without them. The replay's thread
+enum BoundKind { kBoundUbo, kBoundSsbo, kBoundTex, kBoundSamp, kBoundImg, kBoundKinds };
+inline uint8_t g_bound_most[kBoundKinds][8]{};
+inline void bound_note(BoundKind kind, int stage, int upto) {
+    uint8_t& m = g_bound_most[kind][stage];
+    if (upto > m) [[unlikely]] m = (uint8_t)(upto < 255 ? upto : 255);
+}
+// (TURBO1 Phase 0b, upstream #4274) Per-queue monotonic side-state gens (kept in vk_replay.cpp so vk_state.h stays stamped).
+struct NvnState;
+const uint64_t* state_ubo_gen(const NvnState& s);
+uint64_t state_dyn_gen(const NvnState& s) noexcept;
+uint64_t state_prog_vattr_gen(const NvnState& s) noexcept;
 BufferRef stream_copy(const void* src, uint64_t n);   // vk_draw.cpp: bytes in the recording's stream, as a binding
 /// Authored constants in the recording's stream: never recycled until its recording completes.
 /// Fill mapped, then flush memory through binding.offset + binding.size before GPU use.
@@ -289,7 +453,8 @@ int par_spin_count();   // (RX_VK_PARLOCK_SPIN: tries before ParLock sleeps; def
 int64_t par_now_ns();
 struct ParLock {
     bool on;
-    explicit ParLock(bool want = true) : on(want && par_active.load(std::memory_order_relaxed)) {
+    explicit ParLock(bool want = true) {
+        on = want && par_active.load(std::memory_order_relaxed);   // (TURBO5, LP1: in the body: a profile's counts are not read for a constructor's initializers)
         if (!on) return;
         par_locks.fetch_add(1, std::memory_order_relaxed);
         if (par_mutex().try_lock()) return;
@@ -322,6 +487,10 @@ void memory_stats(int64_t* mirrors, uint64_t* mirror_mb, int64_t* sync_bytes, in
 // generation g is stale when a page of its storage carries a newer one. GPU writes into guest memory that textures
 // may be read from (storage buffers, buffer copies) are stamped the same way.
 void memory_collect_written();
+// (2026-12-22, TURBO6 / CW1) the same in two halves: the pages looked for on the thread that submits (false: not ahead, memory_collect_written
+// does it all), and taken in on the replay's thread as that submit's memory work comes
+bool memory_collect_ahead(std::vector<uint32_t>& pages);
+void memory_collect_apply(const std::vector<uint32_t>& pages);
 /// RX_VK_CAPTURE (on with the mirrors; =0 off): at a submit, on the submitting thread, the pages the CPU wrote since the
 /// last one, and a copy of them as they are then; the replay stamps them and fills the mirrors from that copy
 void memory_capture_submit();
@@ -355,7 +524,7 @@ bool memory_sparse_wait(VkSemaphoreSubmitInfo* w);   // (vk_memory.cpp, RX_VK_MI
 uint64_t memory_capture_view();          // (bumped when a capture is published or any page is stamped)
 uint32_t memory_page_stamp(uint64_t gpu); // (that address's page only)
 uint64_t gpu_pool_end(uint64_t gpu);   // (longshot) where the memory pool holding that address ends, 0: in none (vk_memory.cpp)
-uint64_t gpu_pool_start(uint64_t gpu); // (EvilOOT) and where it begins
+uint64_t gpu_pool_start(uint64_t gpu); // (EvilO) and where it begins
 uint64_t gpu_pool_piece(uint64_t gpu, uint64_t n, bool& in_pool);   // (longshot) how much of a range from gpu one import can hold (vk_memory.cpp)
 bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation,
                           void** mapped, bool dedicated = false);   // (vk_vma.cpp: cached host memory, mapped)
@@ -437,7 +606,7 @@ int memory_gpu_written(uint64_t guest, uint64_t size);
 bool memory_gpu_writes_any();
 /// (vk_draw.cpp) whether uniform buffers are copied into the stream as submitted (RX_VK_UB_SNAPSHOT; every Intel GPU)
 bool uniform_snapshot_on();
-/// (HeyListen 33873659, ported from hookshot 53eb0441 (pixl27): its RX_VK_METER_ZERO / RX_VK_METER_HOLD parts only) OoT's exposure
+/// (HeyListen 33873659, ported from hookshot 53eb0441 (pixl27): its RX_VK_METER_ZERO / RX_VK_METER_HOLD parts only) the game's exposure
 /// meter: two compute programs add a frame's sums into the first 16 bytes of a 0x1040 block that the game reads and sets back to
 /// zero. A read that came before the new sums landed (or after a write-back brought the old ones back over the game's zeros) gave
 /// zero or doubled sums: the exposure stepped, the white flashes and the flickering sky/light. RX_VK_METER_ZERO: the sums are
@@ -447,7 +616,7 @@ inline bool meter_zero_on() {
     static const bool on = !getenv("RX_VK_METER_ZERO") || atoi(getenv("RX_VK_METER_ZERO")) != 0;
     return on;
 }
-inline bool meter_hold_on() {   // (2026-11-22: off by default, RX_VK_METER_HOLD=1 on: in the Temple of Time the last result given again made
+inline bool meter_hold_on() {   // (2026-11-22: off by default, RX_VK_METER_HOLD=1 on: in the old temple the last result given again made
                                 // the light rays flash; sky-test-23/24)
     static const bool on = getenv("RX_VK_METER_HOLD") && atoi(getenv("RX_VK_METER_HOLD")) != 0;
     return on;
@@ -455,6 +624,18 @@ inline bool meter_hold_on() {   // (2026-11-22: off by default, RX_VK_METER_HOLD
 /// the block's start, noted where the meter's programs bind it (vk_draw.cpp), and whether guest is one (vk_replay.cpp invalidate)
 void memory_meter_range(uint64_t guest, uint64_t size);
 bool memory_is_meter(uint64_t guest);
+/// (2026-12-22, TURBO5 / MT1) RX_VK_METER_COPY: where the sums of the block at guest are copied on the GPU right after their program (the
+/// recording's submission and part noted with it); the newest part that copied them; and the newest copy not given yet of a submission up
+/// to `through` (the GPU done with it): its 16 bytes, and where in guest memory they belong
+bool memory_meter_copies_on();
+BufferRef memory_meter_copy_slot(uint64_t guest, uint64_t sums);
+uint64_t memory_meter_newest_part(uint64_t guest);
+bool memory_meter_take(uint64_t guest, uint64_t through, uint32_t out[4], uint64_t* sums);
+/// (2026-12-23, TURBO10 / MT2) the same by an address among the sums, for a reader that keeps them apart from the block (host/game_turbo6.c): 1 given, 0 none
+/// new, -1 no such block, or its first time: that one is read in memory, as memory_meter_take's caller has put it there. From then on the block is one read
+/// apart: its invalidate has nothing to do
+int memory_meter_take_at(uint64_t at, uint64_t through, uint32_t out[4]);
+bool memory_meter_apart(uint64_t guest);
 /// (vk_replay.cpp) The GPU's progress on the recordings' timeline, and a wait for it to reach v
 uint64_t vk_timeline_completed();
 // ---- (2026-12-07, AC1) Frame generation on the async compute queue: RX_VK_FG_ASYNC=1 (off by default). The made frame's
@@ -602,7 +783,7 @@ unsigned half_cpus();   // vk_progcache.cpp
 /// (longshot) The workers of the preparation's first part (prepare_run): half_cpus, or with the segment heap every usable CPU as far
 /// as the free memory allows (gpu/vk/prepare_workers.h, where the measurements are)
 unsigned prepare_cpus();   // vk_progcache.cpp
-bool segment_heap();       // vk_progcache.cpp (the process heap is the segment heap: nx2/win_manifest.py)
+bool segment_heap();       // vk_progcache.cpp (the process heap is the segment heap: recomp/win_manifest.py)
 /// (longshot) The driver's shader cache folders' size, logged with when: at the start, after the prediction
 void driver_cache_log(const char* when);   // vk_draw.cpp
 /// (longshot) At the start after a preparation, behind the game: a sample of its predicted pipelines asked of the driver without
@@ -681,7 +862,7 @@ struct ProfThread {
     int open, k;     // (the PROF_HOT scopes open, and the outermost one's weight: 0 not timed)
     int64_t exact;   // (the nanoseconds PROF / PROF_EXACT timed on this thread so far)
 };
-inline thread_local ProfThread prof_t;
+inline constinit thread_local ProfThread prof_t{};   // (constinit: no call for its making at each use)
 struct ProfScope {
     int phase;   // (-1: PROF_EXACT, no phase of its own)
     int64_t t0, x0;
@@ -707,19 +888,28 @@ inline int prof_pick(ProfThread& t) {   // (the weight: 8 one time in eight, els
     t.rng ^= t.rng << 13, t.rng ^= t.rng >> 17, t.rng ^= t.rng << 5;
     return t.rng >> 29 ? 0 : 8;   // (the top bits: xorshift's low ones are its weakest)
 }
+// (2026-12-22, TURBO7 / PH2) with RX_VK_TURBO=1 the draws of one frame in sixteen are timed, times sixteen: what was left of these scopes on a draw not
+// timed was still 1 % of the render thread. Set at each present, by the thread that replays
+inline bool prof_hot_frame = true;
+inline int prof_hot_times = 1;
 struct ProfScopeHot {
     int phase, k;
     int64_t t0, x0;
     explicit ProfScopeHot(int p) : phase(p) {
+        if (!prof_hot_frame) {
+            k = -1;
+            return;
+        }
         ProfThread& t = prof_t;
         if (!t.open++) t.k = prof_pick(t);
         k = t.k, x0 = t.exact, t0 = k ? prof_now() : 0;
     }
     ~ProfScopeHot() {
+        if (k < 0) return;
         ProfThread& t = prof_t;
         const int64_t x = t.exact - x0;   // (timed exactly inside: once, as it is)
-        if (k) prof_ns[phase] += (prof_now() - t0 - x) * k + x;
-        else if (x) prof_ns[phase] += x;
+        if (k) prof_ns[phase] += ((prof_now() - t0 - x) * k + x) * prof_hot_times;
+        else if (x) prof_ns[phase] += x * prof_hot_times;
         t.open--;
     }
 };

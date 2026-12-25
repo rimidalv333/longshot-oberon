@@ -6,5 +6,5 @@ Hashes, formats and draw state only: no game code or data (assets/pipeline_state
 - GPU and driver: Windows 11 (10.0.26300); NVIDIA GeForce RTX 3080 Ti, driver NVIDIA 617.42
 - Build: v3.0.0-rc.4 (source b784a40c)
 - Settings: 2560x1440 (Ultrawide on), upscaler NVIDIA DLSS, Native (DLAA, 2560x1440), frame generation Off, HDR Off, mods none
-- Route: dodongo's cavern dungeon, hyrule feild, hyrule market, zoras domain
+- Route: the cavern dungeon dungeon, the open field, the market, the water town
 - Pipelines: 26

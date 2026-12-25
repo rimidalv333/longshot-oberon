@@ -3,13 +3,19 @@
 > [!IMPORTANT]
 > **kstuff and ShadowMount (ShadowMountPlus) are mandatory.** Both must be running on the console, or the title does not start.
 
-This builds the PS5 title (`PPSA93339`) from **your own** game file. The release zip (`longshot-oberon-4.0.2.zip`)
+This builds the PS5 title (`PPSA93339`) from **your own** game file. The release zip (`longshot-oberon-4.5.0.zip`)
 carries the source and every tool the build needs; nothing is downloaded and nothing is installed (on macOS, Homebrew's
 compiler is used instead, see below). All three builders make the same `dist/PPSA93339` from the same zip and game file.
 
+> [!NOTE]
+> This is a port and ships no game data: you build it from **your own** dump and run it on **your own** console.
+> Distributing it already built with the game included — a PKG, an FPKG, or an archive of the whole project — distributes
+> that copyrighted game to people who do not own it: that is piracy, and it is not endorsed by this project's author. Keep
+> the credits intact.
+
 ## What you need
 
-- **The game:** *LoZ OOT* for NS2, version 1.1.1 (title `0400486024DEC000`, v131072), dumped by yourself as a `.nup`
+- **The game:** your own dump of title `0400486024DEC000`, version 1.1.1 (v131072), dumped by yourself as a `.nup`
   file. A good dump: MD5 `e5b85cea14686c5c6c75d05d57cb78a3`,
   SHA-256 `a6c3a78cc8eae635b70c8cf8c4871685fa1fb204279169f30efbb62ab9e98be5`.
 - **The PC:** 64-bit Linux, Windows 10/11 with WSL2 (Ubuntu), plain Windows 10/11, or Apple Silicon macOS. At least
@@ -25,14 +31,14 @@ Unzip **inside Linux or WSL** (your Linux home folder, not a Windows drive: it b
 
 ```bash
 cd ~
-cp /mnt/c/Users/<you>/Downloads/longshot-oberon-4.0.2.zip .   # WSL: from the Windows Downloads folder
+cp /mnt/c/Users/<you>/Downloads/longshot-oberon-4.5.0.zip .   # WSL: from the Windows Downloads folder
 sudo apt install -y unzip                                       # if unzip is missing
-unzip longshot-oberon-4.0.2.zip
+unzip longshot-oberon-4.5.0.zip
 cd longshot_oberon
-bash build.sh /mnt/d/Games/oot.nup                              # a Windows path is under /mnt/<drive>/
+bash build.sh /mnt/d/Games/game.nup                              # a Windows path is under /mnt/<drive>/
 ```
 
-Or copy `oot.nup` into the `longshot_oberon` folder and run `bash build.sh` with no game file.
+Or copy `game.nup` into the `longshot_oberon` folder and run `bash build.sh` with no game file.
 
 Options: `--jobs N` (files compiled at once; fewer if the build is killed for memory), `--out DIR` (also copy the
 finished folder there). An interrupted or failed build continues where it stopped when you run the same command again.
@@ -40,12 +46,12 @@ finished folder there). An interrupted or failed build continues where it stoppe
 ## Windows (no WSL)
 
 1. Unzip the release zip anywhere, preferably a short path such as `C:\longshot`.
-2. Copy `oot.nup` into the `longshot_oberon` folder, beside `build.cmd`.
+2. Copy `game.nup` into the `longshot_oberon` folder, beside `build.cmd`.
 3. Double-click `build.cmd`. About an hour the first time.
 
 The window and `build.log` end with where the title folder is (`longshot_oberon\dist\PPSA93339`) and `eboot.bin`'s
 sha256. Options (`--jobs 3`, `--out DIR`) go in a one-line `build_args.txt` beside `build.cmd`, or after the game file
-on a command line: `build.cmd D:\Games\oot.nup --jobs 3`.
+on a command line: `build.cmd D:\Games\game.nup --jobs 3`.
 
 ## macOS (Apple Silicon)
 
@@ -54,11 +60,11 @@ Community-maintained and **unconfirmed/untested by the maintainer**; Linux/WSL a
 
 ```bash
 brew install llvm lld coreutils python@3.12
-unzip longshot-oberon-4.0.2.zip
+unzip longshot-oberon-4.5.0.zip
 cd longshot_oberon
 "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-bash build.sh "/path/to/your/oot.nup"
+bash build.sh "/path/to/your/game.nup"
 ```
 
 `deps/llvm` and `deps/python` are Linux binaries and are not executed on macOS (only the bundled
@@ -72,8 +78,8 @@ The finished title is in `dist/PPSA93339`. The build resumes completed work if i
 ## Put it on the console
 
 1. Copy the whole `dist/PPSA93339` folder to `/data/homebrew/PPSA93339`.
-2. Copy your game file, named `oot.nup`, into `/data/homebrew/PPSA93339/` (or `/data/lichii/roms/oot/`, or
-   `/data/prosperoeden/roms/oot/`).
+2. Copy your game file, named `game.nup`, into `/data/homebrew/PPSA93339/` (or leave it in
+   PS5_Lichii's rom folder, if it is there already).
 3. Start **Longshot Oberon** from the home screen or your homebrew launcher.
 
 The first start translates every shader (about 1.5 hours, once) and closes itself; start it again to play. The first
@@ -88,7 +94,7 @@ Graphics, **Frame generation by**. See [LOSSLESS.MD](LOSSLESS.MD). The build doe
 You **do not** need to re-extract or recompile the whole game when updating:
 
 1. Unzip the new release into a fresh folder (or over your previous folder).
-2. If you unzipped into a fresh folder, move or copy your previous `work/` folder (and `oot.nup`) into the new `longshot_oberon/` folder before building.
+2. If you unzipped into a fresh folder, move or copy your previous `work/` folder (and `game.nup`) into the new `longshot_oberon/` folder before building.
 3. Run `build.sh` or `build.cmd` as usual. Anything unchanged (`work/lift/`, `work/assets/longshot_shaders.bin`, and compiled game chunks) is reused automatically; only changed source files, updated prompts/assets, and the link run again (usually a few minutes).
 
 4.0.0 translates the game's program to C again once (5 to 15 minutes), because one of its patches is new; the parts of it
@@ -104,8 +110,8 @@ Everything in `dist/PPSA93339` that was made from your game (`eboot.bin`, `image
 ```bash
 git clone https://github.com/rimidalv333/longshot-oberon.git
 cd longshot-oberon
-unzip -q ../longshot-oberon-4.0.2.zip 'longshot_oberon/deps/*' -d /tmp/lo && mv /tmp/lo/longshot_oberon/deps .
-bash build.sh /path/to/oot.nup      # or build.cmd on Windows
+unzip -q ../longshot-oberon-4.5.0.zip 'longshot_oberon/deps/*' -d /tmp/lo && mv /tmp/lo/longshot_oberon/deps .
+bash build.sh /path/to/game.nup      # or build.cmd on Windows
 ```
 
 The manual steps behind `build.sh` are in the README's [Build from source](README.md#build-from-source).

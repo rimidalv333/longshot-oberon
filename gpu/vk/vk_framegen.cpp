@@ -64,6 +64,8 @@ extern VmaAllocator vma;   // (vk_vma.cpp)
 #include "shaders/fg_synth3_comp_spv.h"
 #include "shaders/fg_gate_comp_spv.h"           // (CG2: the confidence gate after the synth)
 #include "shaders/fg_fade_fit_comp_spv.h"       // (FL1/FC1: one model of each pair's fade for the whole picture)
+#include "shaders/fg_fade_read_comp_spv.h"      // (LEAN1: fg_fade_fit.comp in two steps, its samples ...
+#include "shaders/fg_fade_sums_comp_spv.h"      // ... and the fits from them)
 #include "shaders/fg_scatter_comp_spv.h"        // (SF1: the scene's motion carried forward, the nearest surface kept)
 #include "shaders/fv_compare_comp_spv.h"        // (FV1: the measuring mode's comparison)
 #include "shaders/fg_hudless_comp_spv.h"         // (HUD1: the frame without its HUD; from upstream's fg_hud.comp)
@@ -72,20 +74,21 @@ extern VmaAllocator vma;   // (vk_vma.cpp)
 #include "shaders/fg_hud_composite_comp_spv.h"   // (HUD1: this frame's HUD over each made frame)
 #include "shaders/fg_hud_composite_rgba8_comp_spv.h"
 #include "shaders/fg_hud_track_comp_spv.h"        // (HB1: the HUD's pieces and their moves)
+#include "shaders/fg_hud_match_comp_spv.h"        // (LEAN2: fg_hud_track.comp's search for a piece's move, -DHUD_MATCH)
 #include "shaders/fg_hud_move_comp_spv.h"   // (HM1: the HUD that moves with the world: the speech bubbles)     // (GM1: fg_synth2.comp with the scene's own motion as a second choice)
 #include <sys/stat.h>   // (FD1: mkdir for the dumps)
 #ifdef __PROSPERO__
-extern "C" int hos_oot_camera(double* yaw, double* pitch, int64_t* frame, int64_t* now);   // (host/hos_main.c)
-extern "C" int hos_oot_menu_open(void);   // (MN2: host/oot_menu.c, the game's pause or panel menu is up)
-extern "C" int hos_oot_menu_pages(void);  // (MC1: pause/panel/quick menu or a page opened from pause: Load/Save/Autosave)
-extern "C" int hos_oot_pause_menu_open(void);   // (2026-12-07, G8: pause/panel/options only, excluding L1/R1 quick menus)
-extern "C" int hos_oot_pause_pages(void);       // (2026-12-07, MC1+G8: pause/panel/options + Load/Save/Autosave, excluding quick menus)
-extern "C" int hos_oot_quick_menu_open(void);   // (2026-12-07, G8: L1/R1 quick-select menus only)
+extern "C" int hos_game_camera(double* yaw, double* pitch, int64_t* frame, int64_t* now);   // (host/hos_main.c)
+extern "C" int hos_game_menu_open(void);   // (MN2: host/game_menu.c, the game's pause or panel menu is up)
+extern "C" int hos_game_menu_pages(void);  // (MC1: pause/panel/quick menu or a page opened from pause: Load/Save/Autosave)
+extern "C" int hos_game_pause_menu_open(void);   // (2026-12-07, G8: pause/panel/options only, excluding L1/R1 quick menus)
+extern "C" int hos_game_pause_pages(void);       // (2026-12-07, MC1+G8: pause/panel/options + Load/Save/Autosave, excluding quick menus)
+extern "C" int hos_game_quick_menu_open(void);   // (2026-12-07, G8: L1/R1 quick-select menus only)
 #else
-static inline int hos_oot_menu_pages(void) { return 0; }
-static inline int hos_oot_pause_menu_open(void) { return 0; }
-static inline int hos_oot_pause_pages(void) { return 0; }
-static inline int hos_oot_quick_menu_open(void) { return 0; }
+static inline int hos_game_menu_pages(void) { return 0; }
+static inline int hos_game_pause_menu_open(void) { return 0; }
+static inline int hos_game_pause_pages(void) { return 0; }
+static inline int hos_game_quick_menu_open(void) { return 0; }
 #endif
 #include "shaders/hdr_encode_comp_spv.h"
 #include "shaders/crt_downsample_comp_spv.h"
@@ -199,8 +202,9 @@ void drop_img(Img& i);   // (below; CG2: drop_setup drops the gate's image)
 // read by fg_synth3.comp (FC1) and fg_hud_composite.comp (FL1). RX_VK_FG_FADEFIT=0: off, and the fade gate (CG3) on again
 struct FadeFit {
     bool tried = false, ok = false;
-    Pipe pipe;
-    Img par;
+    bool lean = false;   // (LEAN1: in two steps, by read and sums, the samples between them in grid)
+    Pipe pipe, read, sums;
+    Img par, grid;
 } fadefit;
 bool fadefit_on() {
     static const bool v = !getenv("RX_VK_FG_FADEFIT") || atoi(getenv("RX_VK_FG_FADEFIT")) != 0;
@@ -212,7 +216,7 @@ bool fadecomp_on() {
     static const bool v = !getenv("RX_VK_FG_FADECOMP") || atoi(getenv("RX_VK_FG_FADECOMP")) != 0;
     return v;
 }
-/// (2026-11-30, FVG1: 38.log, the measuring mode with the lab dumps: free memory fell to 482 MB in Kakariko (the dump's
+/// (2026-11-30, FVG1: 38.log, the measuring mode with the lab dumps: free memory fell to 482 MB in the village (the dump's
 /// 80 MB buffer, the bad frames' ring, the kept frames), under the game's reserve: the memory guard wrote memory out and the
 /// renderer's submits took 358 ms a present for 45 s, the game frozen) The measuring mode's and the dumps' buffers are made,
 /// and their copies recorded, only while more than the reserve, the band and `more` over them is free (on the console)
@@ -244,8 +248,8 @@ float fv_mv_scale = 1.0f;
 // surface kept, and the frame before's depth as the new frame shows it (zt, vt, za: half the output's size, 6 MB at 1080p, made
 // with the pyramid's images only while 64 MB over the reserve and the band is free: fv_room). dummy: a 1x1 RG16F image bound in
 // vt's place when the fields are not there. RX_VK_FG_SCATTER=1: on.
-// (2026-12-01, SF2: 48.log's videos: off by default. On the console Link and Navi ghosted more than before SF1 while he ran, rolled
-// and jumped with the camera turning, and the ground around his shadow came out in dragged blocks (the Kakariko stairs' fade):
+// (2026-12-01, SF2: 48.log's videos: off by default. On the console the hero and the guide ghosted more than before SF1 while he ran, rolled
+// and jumped with the camera turning, and the ground around his shadow came out in dragged blocks (the village stairs' fade):
 // the field's dilated motion (the nearest of 3x3 render texels, 4-6 output pixels) carried his motion onto the ground beside
 // him, and its occlusion test forced the scene's motion where the pair disagreed. The offline lab's per-frame error had it
 // better; the console's motion says otherwise. Kept opt-in for A/B)
@@ -260,7 +264,7 @@ bool sf_on() {
     return v;
 }
 // (2026-12-01, FB1, with SF1's fields) where the field put a new-frame surface in front at t and the pair disagrees, the new frame's
-// sample alone (fg_synth3.comp: Link solid, no see-through second shield; lab10). RX_VK_FG_FIELDB=0: SF1's fields without it
+// sample alone (fg_synth3.comp: the hero solid, no see-through second shield; lab10). RX_VK_FG_FIELDB=0: SF1's fields without it
 bool fieldb_on() {
     static const bool v = !getenv("RX_VK_FG_FIELDB") || atoi(getenv("RX_VK_FG_FIELDB")) != 0;
     return v;
@@ -390,9 +394,9 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, std::initializer_lis
 // The optional interpolation is disabled after setup fails: retain none of its unused setup objects.
 void drop_setup() {
     for (Pipe* p : {&fg.copy, &fg.luma, &fg.flow, &fg.median, &fg.synth}) drop_pipe(*p);
-    for (Pipe* p : {&pyr.down, &pyr.pflow, &pyr.synth2, &pyr.synth3, &pyr.gate, &fadefit.pipe, &sfs.pipe}) drop_pipe(*p);   // (FP1, GM1, CG2, FL1, SF1)
+    for (Pipe* p : {&pyr.down, &pyr.pflow, &pyr.synth2, &pyr.synth3, &pyr.gate, &fadefit.pipe, &fadefit.read, &fadefit.sums, &sfs.pipe}) drop_pipe(*p);   // (FP1, GM1, CG2, FL1, LEAN1, SF1)
     drop_img(pyr.gate_stat), pyr.gate_tried = pyr.gate_ok = false;
-    fadefit.tried = fadefit.ok = false;
+    fadefit.tried = fadefit.ok = fadefit.lean = false;
     sfs.tried = sfs.ok = false;
     pyr.tried = pyr.ok = false;
     if (fg.nearest) vkDestroySampler(dev.device, fg.nearest, nullptr);
@@ -512,7 +516,7 @@ void to_general(VkCommandBuffer cmd, VkImage image) {
 // (FP1) The pyramid's images, with the frames' (drop_size, ensure_size)
 void pyr_drop_images() {
     for (int i = 0; i < 2; i++) drop_img(pyr.l1[i]), drop_img(pyr.l2[i]);
-    for (Img* i : {&pyr.f2, &pyr.f1, &pyr.f0, &pyr.fm, &fadefit.par, &sfs.zt, &sfs.vt, &sfs.za, &sfs.dummy}) drop_img(*i);   // (FL1: par; SF1)
+    for (Img* i : {&pyr.f2, &pyr.f1, &pyr.f0, &pyr.fm, &fadefit.par, &fadefit.grid, &sfs.zt, &sfs.vt, &sfs.za, &sfs.dummy}) drop_img(*i);   // (FL1: par; LEAN1: grid; SF1)
     sfs.have = false;
     pyr.ok = false;
 }
@@ -676,7 +680,7 @@ void pyr_camera(float cam[2]) {
     static const float hfov = std::clamp((float)(getenv("RX_VK_FG_HFOV") ? atof(getenv("RX_VK_FG_HFOV")) : 70.0), 20.0f, 150.0f);
     double yaw, pitch;
     int64_t frame, now;
-    if (!hos_oot_camera(&yaw, &pitch, &frame, &now)) return;
+    if (!hos_game_camera(&yaw, &pitch, &frame, &now)) return;
     const bool fresh = now - frame <= 6 && pyr.last_frame >= 0 && frame > pyr.last_frame && frame - pyr.last_frame <= 8;
     if (fresh) {
         const double steps = (double)(frame - pyr.last_frame);
@@ -808,6 +812,7 @@ struct HudState {
     // (HB1) the HUD's pieces: the cells' labels (two, by turns; the second the cells' slots after), the misfit sums, the
     // table (slots, listed cells, bests, the moving list): under a megabyte at 1080p
     Pipe track_pipe;
+    Pipe match_pipe;           // (LEAN2; none: the search as before, by track_pipe)
     Img hb_a, hb_b, hb_err, hb_tab;
     VkBuffer hb_ind = VK_NULL_HANDLE;   // (HB3: 48-byte indirect dispatch args for MATCH/BEST/FINE/PICK)
     VmaAllocation hb_ind_alloc = nullptr;
@@ -919,7 +924,7 @@ bool hud_scene(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, i
         return hud.prev = false;
     // (2026-12-02, HUD1_CROP) In handheld mode (HOS_HANDHELD=1) or docked tier-1 (2048x1152), the NVN window swapchain
     // backing texture is sw x sh (e.g. 2560x1440) presented with crop (x0, y0, w, h) (e.g. 1536x864 or 2048x1152), while
-    // OoT's post-upscale picture (hud.picture, NVN 0x3f) may be sized to the cropped active picture w x h rather than the
+    // the game's post-upscale picture (hud.picture, NVN 0x3f) may be sized to the cropped active picture w x h rather than the
     // full backing texture sw x sh. Previously requiring hud.pw == sw && hud.ph == sh rejected every handheld/tier-1 frame,
     // disabling HUD1 and letting FSR 3.1 FI ghost the entire HUD.
     const bool full_pic = (hud.pw == sw && hud.ph == sh);
@@ -1103,7 +1108,7 @@ void fgdump_record(VkCommandBuffer cmd, int prev, int cur, const OutSet& set, fl
     if (fgd.count >= fgd.max) return;
     ++fgd.frames;
     // (2026-11-30, FD6) RX_VK_FG_DUMP_PAD=1: L1 + R1 + R3 together dumps the next 8 made frames (each a game frame apart): for
-    // a moment no other trigger catches (the ocarina's buttons popping in). The other triggers are not used then
+    // a moment no other trigger catches (the flute's buttons popping in). The other triggers are not used then
     static const bool pad = getenv("RX_VK_FG_DUMP_PAD") && atoi(getenv("RX_VK_FG_DUMP_PAD")) != 0;
     if (pad) {
         static int seen = -1;
@@ -1539,6 +1544,8 @@ bool hb_run(VkCommandBuffer cmd, int prev, int cur, uint32_t w, uint32_t h, bool
             logf("vk: frame interpolation: fg_hud_track's pipeline was not made: the HUD as presented over the made frames");
             return false;
         }
+        if (framegen_lean() && !make_pipe(hud.match_pipe, BUILTIN_SPV_ARGS(FG_HUD_MATCH_COMP_SPV), {S, S, S, S, I, I, I, I, B}, 16))
+            logf("vk: frame interpolation: fg_hud_match's pipeline was not made: a moving piece's search as before (LEAN2)");
     }
     if (!hud.hb_ind &&
         !create_buffer_cached(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
@@ -1558,7 +1565,7 @@ bool hb_run(VkCommandBuffer cmd, int prev, int cur, uint32_t w, uint32_t h, bool
     hud.hb_tab_zeroed = false;
     // (2026-12-02, HB3) Bind pipeline & all 9 descriptors ONCE for the entire tracker sequence, cut PROP 16 -> 10 rounds
     // (2^10 = 1024 hops > 4x 1080p cell width), compact moving cells via mode 10, and launch MATCH/BEST/FINE/PICK via
-    // vkCmdDispatchIndirect (0 workgroups on idle frames; ~20-40x fewer workgroups when NPC bubbles / rupee popups move).
+    // vkCmdDispatchIndirect (0 workgroups on idle frames; ~20-40x fewer workgroups when NPC bubbles / coin popups move).
     VkDescriptorImageInfo ii[8] = {
         {fg.nearest, fg.frames[cur].view, VK_IMAGE_LAYOUT_GENERAL},
         {fg.nearest, hud.scenes[cur].view, VK_IMAGE_LAYOUT_GENERAL},
@@ -1605,14 +1612,16 @@ bool hb_run(VkCommandBuffer cmd, int prev, int cur, uint32_t w, uint32_t h, bool
         bar(indirect_dst);
     };
     const int32_t apart = lsg4_on() ? 2 : 0;   // (HB9: a bubble that touches the HUD's icons is a piece of its own)
-    const auto step_ind = [&](int mode, VkDeviceSize ind_off) {
+    const auto step_ind = [&](const Pipe& p, int mode, VkDeviceSize ind_off) {
         const int32_t pc[4] = {(int32_t)w, (int32_t)h, mode, apart};
-        vkCmdPushConstants(cmd, hud.track_pipe.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+        vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
         vkCmdDispatchIndirect(cmd, hud.hb_ind, ind_off);
         bar(false);
     };
     step(0, 0, std::max(ew, 8192u), 64);   // (CLEAR; HB8: the table 8192 wide)
-    step(1, apart, gw, gh);
+    // (2026-12-25, LEAN1: a thread for each pixel, where one for each cell read its 64 one after the other: 2.4 ms at 2560x1440, most of it here)
+    if (framegen_lean()) step(11, apart, w, h);
+    else step(1, apart, gw, gh);
     for (int i = 0; i < 10; i++) step(2, i & 1, gw, gh);   // (PROP: 10 rounds = 1024 hops, ends in lab_a)
     step(3, 0, gw, gh);
     step(4, 0, gw, gh);
@@ -1620,11 +1629,23 @@ bool hb_run(VkCommandBuffer cmd, int prev, int cur, uint32_t w, uint32_t h, bool
     // "Fire R2" prompt jumped on made frames. RX_VK_FG_HUDTRACK_EDGE=0: not counted, as before)
     static const bool edge_rule = !getenv("RX_VK_FG_HUDTRACK_EDGE") || atoi(getenv("RX_VK_FG_HUDTRACK_EDGE")) != 0;
     step(9, (edge_rule ? 1 : 0) | apart, 64, 128);   // (ZERO: 8192 listed cells at most (HB8); HB7's counts with flip 1)
-    step(10, 0, 8, 8, true);         // (COMPACT: 1 WG, writes indirect args for MATCH/BEST/FINE/PICK)
-    step_ind(5, 0);                  // (MATCH: 0 WGs when idle, ~20-40x fewer when bubbles move)
-    step_ind(6, 12);                 // (BEST)
-    step_ind(7, 24);                 // (FINE)
-    step_ind(8, 36);                 // (PICK)
+    const bool lean = hud.match_pipe.pipe != VK_NULL_HANDLE;   // (LEAN2)
+    step(10, lean ? 4 : 0, 8, 8, true);   // (COMPACT: 1 WG, writes indirect args for MATCH/BEST/FINE/PICK)
+    if (lean) {
+        // (2026-12-25, LEAN2: fg_hud_track.comp's HUD_MATCH: the same sums and the same best move, each place around a cell read once. 2.0-2.4 ms at 2560x1440
+        // over a town's speech bubbles before)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hud.match_pipe.pipe);
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hud.match_pipe.layout, 0, 9, ws);
+        step_ind(hud.match_pipe, 12, 0);   // (MATCH)
+        step_ind(hud.match_pipe, 13, 12);  // (BEST)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hud.track_pipe.pipe);
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hud.track_pipe.layout, 0, 9, ws);
+    } else {
+        step_ind(hud.track_pipe, 5, 0);    // (MATCH: 0 WGs when idle, ~20-40x fewer when bubbles move)
+        step_ind(hud.track_pipe, 6, 12);   // (BEST)
+    }
+    step_ind(hud.track_pipe, 7, 24);       // (FINE)
+    step_ind(hud.track_pipe, 8, 36);       // (PICK)
     static const bool hb_log_on = getenv("RX_VK_FG_HUDTRACK_LOG") && atoi(getenv("RX_VK_FG_HUDTRACK_LOG")) != 0;
     if (hb_log_on) hb_log_copy(cmd, gw);   // (HB_LOG)
     hud.hb_sets++;
@@ -1664,17 +1685,38 @@ void fade_fit(VkCommandBuffer cmd, int prev, int cur, VkImageView sa, VkImageVie
     if (!fadefit.tried) {
         fadefit.tried = true;
         const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        fadefit.ok = make_pipe(fadefit.pipe, BUILTIN_SPV_ARGS(FG_FADE_FIT_COMP_SPV), {S, S, S, S, I, S}, 24);
+        fadefit.lean = framegen_lean() && make_pipe(fadefit.read, BUILTIN_SPV_ARGS(FG_FADE_READ_COMP_SPV), {S, S, S, S, I, S}, 24) &&
+                       make_pipe(fadefit.sums, BUILTIN_SPV_ARGS(FG_FADE_SUMS_COMP_SPV), {I, I}, 24);   // (LEAN1)
+        fadefit.ok = fadefit.lean || make_pipe(fadefit.pipe, BUILTIN_SPV_ARGS(FG_FADE_FIT_COMP_SPV), {S, S, S, S, I, S}, 24);
         logf("vk: frame interpolation: %s (FL1/FC1, RX_VK_FG_FADEFIT=0: off, and the fade gate CG3 on again)",
              fadefit.ok ? "fades as one model for the whole picture: a layer's T and W blended at the made frame's time, a fade in the "
                           "scene brought to its in-between before the synth"
                         : "fg_fade_fit's pipeline was not made: fades as before");
+    }
+    // (LEAN1: the samples' own image, as wide as the grid of them and six times as high; made again after a change of size, with par. Without it, in one step)
+    const uint32_t nx = (uw + 15) / 16, ny = (uh + 15) / 16;
+    if (fadefit.lean && !fadefit.grid.image) {
+        if (make_img(fadefit.grid, nx, 6 * ny, VK_FORMAT_R32_UINT, VK_IMAGE_USAGE_STORAGE_BIT)) {
+            to_general(cmd, fadefit.grid.image);
+        } else {
+            fadefit.lean = false;
+            fadefit.ok = make_pipe(fadefit.pipe, BUILTIN_SPV_ARGS(FG_FADE_FIT_COMP_SPV), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER}, 24);
+            logf("vk: frame interpolation: no image for the fade's samples: its fit in one step, as before (LEAN1)");
+        }
     }
     if (!fadefit.ok) return;
     const bool g = game && gmo.have && gmo.f.motion && gmo.f.width && gmo.f.height;
     struct { int32_t w, h, step, game; float sx, sy; } pc{(int32_t)uw, (int32_t)uh, 16, g ? 1 : 0,
                                                        g ? (float)uw / (float)gmo.f.width * fv_mv_scale : 0.0f,
                                                        g ? (float)uh / (float)gmo.f.height * fv_mv_scale : 0.0f};
+    if (fadefit.lean) {   // (LEAN1: the same numbers in two steps)
+        pass(cmd, fadefit.read, {{fg.frames[prev].view, fg.nearest}, {fg.frames[cur].view, fg.nearest}, {sa, fg.linear}, {sb, fg.nearest},
+                                 {fadefit.grid.view, VK_NULL_HANDLE}, {g ? gmo.f.motion : sb, fg.linear}}, nx, ny, &pc, sizeof pc);
+        pass(cmd, fadefit.sums, {{fadefit.grid.view, VK_NULL_HANDLE}, {fadefit.par.view, VK_NULL_HANDLE}}, 3 * 8, 8, &pc, sizeof pc);   // (three groups)
+        return;
+    }
     pass(cmd, fadefit.pipe, {{fg.frames[prev].view, fg.nearest}, {fg.frames[cur].view, fg.nearest}, {sa, fg.linear}, {sb, fg.nearest},
                              {fadefit.par.view, VK_NULL_HANDLE}, {g ? gmo.f.motion : sb, fg.linear}}, 8, 8, &pc, sizeof pc);
 }
@@ -1788,10 +1830,10 @@ void synth_pass_inner(VkCommandBuffer cmd, VkImageView fa, VkImageView fb, const
         static int menu_was = 0;
         static std::chrono::steady_clock::time_point menu_changed{};
         static int64_t st_cuts = 0, st_menu = 0;
-        const int menu_now = hos_oot_menu_pages() ? 1 : 0;
+        const int menu_now = hos_game_menu_pages() ? 1 : 0;
         const auto tnow = std::chrono::steady_clock::now();
         // (2026-12-01, MN4: 47.log, leaving the L1 menu "a noticeable slowdown followed by a catch-up, as if the game were put in 30":
-        // the menu's flag stays up 250 ms after its last update (host/oot_menu.c), while the cap is 60 and its frames pass through
+        // the menu's flag stays up 250 ms after its last update (host/game_menu.c), while the cap is 60 and its frames pass through
         // (MU1/MU2: its closing at real 60), and when it fell MN3 made every made frame the frame before for 300 ms more: 9 game
         // frames at 30. Closing has nothing left to hide by then: only an opening is held. RX_VK_FG_MENU_CLOSE_MS=<ms>: a closing
         // held that long (0 default; 300: as before))
@@ -1814,7 +1856,7 @@ void synth_pass_inner(VkCommandBuffer cmd, VkImageView fa, VkImageView fb, const
     // motion GM1 read was the last one drawn before the menu opened: the menu's pieces were fetched along the camera's last turn,
     // disagreed, and took the nearer frame whole. With a menu up, the image search's motion alone. RX_VK_FG_MENU_SEARCH=0: as before)
     static const bool mn2_on = !getenv("RX_VK_FG_MENU_SEARCH") || atoi(getenv("RX_VK_FG_MENU_SEARCH")) != 0;
-    const bool menu_up = mn2_on && f.pyramid && hos_oot_menu_pages();
+    const bool menu_up = mn2_on && f.pyramid && hos_game_menu_pages();
     if (f.game && !menu_up) {   // (GM1)
         static const float trust = std::clamp((float)(getenv("RX_VK_FG_GAMEMV_TRUST") ? atof(getenv("RX_VK_FG_GAMEMV_TRUST")) : 0.08), 0.0f, 1.0f);
         static const float bias = std::clamp((float)(getenv("RX_VK_FG_GAMEMV_BIAS") ? atof(getenv("RX_VK_FG_GAMEMV_BIAS")) : 0.02), -1.0f, 1.0f);
@@ -1874,19 +1916,19 @@ void synth_pass_frames(VkCommandBuffer cmd, VkImageView fa, VkImageView fb, cons
     static const bool on = !getenv("RX_VK_FG_GATE") || atoi(getenv("RX_VK_FG_GATE")) != 0;
     // (the share differs by synth: offline on the hookshot/latest-record/transition dumps, play with the scene's motion
     // (fg_synth3) leaves 2-9 % of what moved unexplained, a camera cut 13 %; the image search alone (fg_synth2: menus, no scene)
-    // 30-60 % in 28.log's menu dumps, but 16-48 % in play too (the old Kakariko dumps), so it gates there only with a menu up)
+    // 30-60 % in 28.log's menu dumps, but 16-48 % in play too (the old village dumps), so it gates there only with a menu up)
     static const float pct_scene = std::clamp((float)(getenv("RX_VK_FG_GATE_PCT") ? atof(getenv("RX_VK_FG_GATE_PCT")) : 15.0), 1.0f, 100.0f);
     static const float pct_menu = std::clamp((float)(getenv("RX_VK_FG_GATE_MENU_PCT") ? atof(getenv("RX_VK_FG_GATE_MENU_PCT")) : 25.0), 1.0f, 100.0f);
     static const bool mn2_gate = !getenv("RX_VK_FG_MENU_SEARCH") || atoi(getenv("RX_VK_FG_MENU_SEARCH")) != 0;
-    const bool menu = hos_oot_menu_pages() != 0;
+    const bool menu = hos_game_menu_pages() != 0;
     const bool scene_synth = f.game && !(mn2_gate && menu) && pyr.synth3.pipe;
     // (2026-11-30, CG6: the measuring run's worst frames (img_dump/more1): the title's Load list scrolling, torn, not gated: no
-    // pause menu up (hos_oot_menu_open is the pause and panel menus'), so 45 % and 15 % of the picture moved. With no scene and
+    // pause menu up (hos_game_menu_open is the pause and panel menus'), so 45 % and 15 % of the picture moved. With no scene and
     // no scene motion (f.game false: the title, its lists, the menus) it is a menu's picture: the menus' thresholds)
     const bool menu_like = menu || !f.game;
     const float pct = scene_synth ? pct_scene : menu_like ? pct_menu : 45.0f;
-    // (2026-11-30, CG5: 33.log's dumps, play: Link fighting (sword trails, sparks: 4-6 % of the picture moved, 57-60 % of it
-    // unexplained), the Stalchildren (4 %, 61 %): gated, every fight in repeated frames. A torn picture is a large share of it:
+    // (2026-11-30, CG5: 33.log's dumps, play: the hero fighting (sword trails, sparks: 4-6 % of the picture moved, 57-60 % of it
+    // unexplained), the skeletons (4 %, 61 %): gated, every fight in repeated frames. A torn picture is a large share of it:
     // the transitions' 32 %, the menus' 6-22 %. Outside a menu at least RX_VK_FG_GATE_LEAST (0.15) of the picture must have
     // moved; with a menu up RX_VK_FG_GATE_MENU_LEAST (0.03))
     static const float least_play = std::clamp((float)(getenv("RX_VK_FG_GATE_LEAST") ? atof(getenv("RX_VK_FG_GATE_LEAST")) : 0.15), 0.0f, 1.0f);
@@ -2176,16 +2218,25 @@ void display_main() {
         static bool through = false;
         if (pt_on && !timed) {
             const bool was = through;
-            through = through ? interval < 24000000 : interval < 20000000;
+            // (2026-12-24, FG120: a screen of 120 refreshes has one for each made frame between 60 a second: 10 and 12 ms there)
+            const int64_t half = framegen_fast() ? 2 : 1;
+            through = through ? interval < 24000000 / half : interval < 20000000 / half;
             // (2026-11-30, MU2: 33.log, HOS_MENU_60: the menu's frames came at 60, but PT1 took a few of them (19-20 ms on
             // average, its line at 20) to pass them through, and made frames between 60 fps frames meanwhile: the menu's
             // buttons scrambled while moving fast (sesh2 dump 3). The cap at 60 with the game's menu up is a pass-through at once)
             static const int pt_qmode = (getenv("RX_VK_FG_QUICK_MENU") && *getenv("RX_VK_FG_QUICK_MENU")) ? atoi(getenv("RX_VK_FG_QUICK_MENU")) : 2;
-            if (hos_vi_fps_now() == 60 && (pt_qmode == 1 ? hos_oot_pause_pages() : hos_oot_menu_pages())) through = true;
+            if (hos_vi_fps_now() == 60 && (pt_qmode == 1 ? hos_game_pause_pages() : hos_game_menu_pages())) through = true;
             // (2026-12-01, MU4: 46.log, leaving the L1 menu the game showed its 30 alone for a moment: the cap was back at 30 but the
             // frames' smoothed spacing took a few frames to climb past PT1's 24 ms. At a cap of 30 the game's frames cannot come at
             // 60: made frames again at once)
             else if (hos_vi_fps_now() == 30 && through) through = false;
+            static int fast_was = -1;
+            if (fast_was != (int)framegen_fast() + framegen_120_test() * 2) {
+                fast_was = (int)framegen_fast() + framegen_120_test() * 2;
+                logf("vk: frame interpolation: the screen's %.2f refreshes a second%s (FG120)", display_refresh_mhz() / 1000.0,
+                     !framegen_fast() ? "" : framegen_120_test() == 1 ? ", as if: RX_VK_FG120_TEST=1, the made frames alone are shown"
+                     : framegen_120_test() == 2 ? ", as if: RX_VK_FG120_TEST=2, the game's own alone are shown" : ": made frames between the game's 60 too");
+            }
             if (through != was) logf("vk: frame interpolation: the game's frames %.1f ms apart: %s (PT1)", interval / 1e6,
                                      through ? "shown as they come, none made between" : "made frames again");
         }
@@ -2228,10 +2279,14 @@ void display_main() {
         static const bool ahead_env = !getenv("RX_VK_PRESENT_AHEAD") || atoi(getenv("RX_VK_PRESENT_AHEAD")) != 0;
         const bool ahead = !catch_up && present_ahead_wanted(ahead_env, pace, shown, dev.swap_spare.load(std::memory_order_relaxed));
         PendingPresent pending[kMaxMult];
+        // (FG120, RX_VK_FG120_TEST: a 60 Hz screen in the place of a 120 Hz one takes every second frame: these are not given to it)
+        const int test = framegen_fast() ? framegen_120_test() : 0;
+        const auto left_out = [&](int k) { return test && !timed && !catch_up && shown == 2 && (k == j.set->made) == (test == 1); };
         if (ahead) {
             static bool said;
             if (!said) said = true, logf("vk: present ahead: a set's copies submitted at once, its presents on time (RX_VK_PRESENT_AHEAD=0: off)");
             for (int k = 0; k < shown; k++) {
+                if (left_out(k)) continue;
                 present_kind.store(timed ? (j.set->game[k] ? 0 : 1) : k < j.set->made ? 1 : 0);
                 reflex_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->reflex_id : 0;
                 antilag_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->antilag_id : 0;
@@ -2293,6 +2348,11 @@ void display_main() {
             }
             while (now_ns() < due) SwitchToThread();
             poll_done();
+            if (left_out(k)) {   // (FG120's test: its place on the line, nothing shown)
+                next_show = now_ns() + step;
+                menu_note_frame(k == j.set->made, 0);
+                continue;
+            }
             present_wait_room();   // (QL1: until the swapchain's queue has room for it, vk_replay.cpp)
             const int64_t t = now_ns();
             if (done_at && !timed && k == 0 && j.set->made > 0) stat.slack_sum += t - done_at, stat.slack_n++;
@@ -2369,12 +2429,46 @@ bool framegen_wanted(int menu_value, int allow) {
     return allow && menu_value >= 1;   // (1: Auto)
 }
 
+int framegen_120_test() {
+    static const int v = getenv("RX_VK_FG120_TEST") ? std::clamp(atoi(getenv("RX_VK_FG120_TEST")), 0, 2) : 0;
+    return v;
+}
+bool framegen_fast() { return display_refresh_mhz() > 100000; }
+bool framegen_lean() {   // (LEAN1)
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_FG_LEAN");
+        const bool v = !e || !*e || atoi(e) != 0;
+        logf("vk: frame generation: its own passes (the guide, the HUD's pieces, the fade's fit) %s (LEAN1, RX_VK_FG_LEAN)",
+             v ? "with neighbours read side by side" : "as before: a thread for each tile");
+        return v;
+    }();
+    return on;
+}
+/// (2026-12-24, FG120) On the console, the game at the 60 of a 60 Hz screen: no refresh is left for a made frame. Each was made all the same, 4-5 ms of the GPU's
+/// time a frame, and let go unseen (PT1). As off then. RX_VK_FG_IDLE=0: as before
+#ifdef __PROSPERO__
+static std::atomic<bool> fg_idle{true};   // (until the first frame has said: at 60 nothing of it is made at the start either)
+#else
+static std::atomic<bool> fg_idle{false};
+#endif
+void framegen_frame() {
+#ifdef __PROSPERO__
+    static const bool on = !(getenv("RX_VK_FG_IDLE") && env_value_off(getenv("RX_VK_FG_IDLE")));
+    const bool idle = on && opts.fps_cap == 0 && !framegen_fast();
+    if (idle == fg_idle.load(std::memory_order_relaxed)) return;
+    fg_idle.store(idle, std::memory_order_relaxed);
+    if (opts.framegen >= 2)
+        logf("vk: frame generation: %s (FG120)", idle ? "nothing to do at the game's 60 on this screen's 60: no frames made" : "frames made from here on");
+#endif
+}
 bool framegen_on() {
     static const int allow = !getenv("RX_VK_FRAMEGEN") || atoi(getenv("RX_VK_FRAMEGEN")) != 0;
-    return framegen_wanted(opts.framegen, allow) && !dev.offscreen && !fg.failed;
+    return framegen_wanted(opts.framegen, allow) && !dev.offscreen && !(fg.failed.load(std::memory_order_relaxed) | fg_idle.load(std::memory_order_relaxed));
 }
+bool framegen_slow() { return framegen_on() && !framegen_fast(); }
+bool framegen_idle() { return fg_idle.load(std::memory_order_relaxed); }
 
-// Ultrawide's menus (the Insert menu's Ultrawide menus): which of nx2/oot_wide.py's keep-list screens keep the whole picture, told
+// Ultrawide's menus (the Insert menu's Ultrawide menus): which of recomp/game_wide.py's keep-list screens keep the whole picture, told
 // to the game's side each present, and, while a menu shows, the sides of the middle 16:9 to show out of focus (1)
 // or black (2), as fractions of the width. A menu's layout is set up once, when it is first opened: what tells one is
 // that the frame draws no world (vk_draw.cpp world_drawn_at), as a pause, the map, a loading screen or a movie
@@ -2670,8 +2764,8 @@ int fsr3fi_frame(VkCommandBuffer cmd, OutSet& set, int prev, int cur, bool scene
     if (cut_on) {
         static int menu_was = 0, menu_dir = 0;
         static std::chrono::steady_clock::time_point menu_changed{};
-        const int pause_now = hos_oot_pause_pages() ? 1 : 0;
-        const int quick_now = hos_oot_quick_menu_open() ? 1 : 0;
+        const int pause_now = hos_game_pause_pages() ? 1 : 0;
+        const int quick_now = hos_game_quick_menu_open() ? 1 : 0;
         const int menu_now = qmode == 1 ? pause_now : (pause_now || quick_now ? 1 : 0);
         const auto tnow = std::chrono::steady_clock::now();
         if (menu_now != menu_was) menu_dir = menu_now ? 1 : -1, menu_was = menu_now, menu_changed = tnow;
@@ -2694,7 +2788,7 @@ int fsr3fi_frame(VkCommandBuffer cmd, OutSet& set, int prev, int cur, bool scene
         frame_by_lossless = was_lossless && lossless_on;
         clean_holds++;
         if (hold_log) {
-            if (hos_oot_pause_pages()) hs.menu_pause++, note_hold("menu_pause", 1.0);
+            if (hos_game_pause_pages()) hs.menu_pause++, note_hold("menu_pause", 1.0);
             else hs.menu_quick++, note_hold("menu_quick", (double)qmode);
         }
         return 1;
@@ -2809,6 +2903,7 @@ int fsr3fi_frame(VkCommandBuffer cmd, OutSet& set, int prev, int cur, bool scene
         vkCmdCopyImage(cmd, fsr3fi::made_image(), VK_IMAGE_LAYOUT_GENERAL, set.frame[0].image, VK_IMAGE_LAYOUT_GENERAL, 1,
                        &full_copy);
     }
+    if (!frame_by_lossless) fg_async_mark(cmd, 0), fg_async_mark(cmd, 1);   // (FGP1: FSR's own passes, and it needs no guide)
     bool composited = false;
     if (use_hudless && fgsrc.hudless && fgsrc.cur == cur) {
         if (!zero_copy) {   // (FSR3_PERF2: targeted TRANSFER -> COMPUTE barrier when copying from made_image)
@@ -2829,9 +2924,10 @@ int fsr3fi_frame(VkCommandBuffer cmd, OutSet& set, int prev, int cur, bool scene
             GprofSpan sp(cmd, "fg fade fit");
             fade_fit(cmd, prev, cur, hud.scenes[prev].view, hud.scenes[cur].view, uw, uh, gmo.have);
         }
+        fg_async_mark(cmd, 2);   // (FGP1)
         const bool fl = fadefit_on() && fadefit.ok && fadefit.par.view && pyr.ok;
         // (2026-12-02, HB3) With indirect-dispatch compaction (0 WGs idle, 20-40x fewer when bubbles move) + 10-round PROP,
-        // speech-bubble & rupee-pickup 60 fps tracking is cheap enough to run ON by default under FSR 3.1 FI!
+        // speech-bubble & coin-pickup 60 fps tracking is cheap enough to run ON by default under FSR 3.1 FI!
         // RX_VK_FSR3_HUDTRACK=0 (or RX_VK_FG_HUDTRACK=0) disables it (0 dispatches/frame).
         static const bool fsr3_hudtrack = [] {
             if (const char* e = getenv("RX_VK_FSR3_HUDTRACK")) return atoi(e) != 0;
@@ -2843,6 +2939,7 @@ int fsr3fi_frame(VkCommandBuffer cmd, OutSet& set, int prev, int cur, bool scene
             GprofSpan sp(cmd, "fg HUD tracking");
             hb_ran = hb_run(cmd, prev, cur, uw, uh, !fsr3_hudtrack);
         }
+        fg_async_mark(cmd, 3);
         if (hb_ran) {
             if (zero_copy && !fl && !fsr3_hudtrack) {
                 // (Neither fade_fit nor hb_run emitted a COMPUTE->COMPUTE barrier after P_FI_INPAINTING: sync set.frame[0] now)

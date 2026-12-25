@@ -66,7 +66,7 @@ void main() {
     const float samples = float(((pc.size.x + 2) / 4) * ((pc.size.y + 2) / 4));
     bool gate = pc.pct < 100.0 && float(moved) >= pc.least * samples && float(bad) * 100.0 >= pc.pct * float(moved);
     if (!gate && pc.fade > 0.0) {   // (CG3: a fade, each quarter by the same sign and by over pc.fade %)
-        // (2026-11-30, CG5: 33.log's dumps 1 and 4, Link fighting: a sword's flash in the lower left brightened the quarters by
+        // (2026-11-30, CG5: 33.log's dumps 1 and 4, the hero fighting: a sword's flash in the lower left brightened the quarters by
         // 6, 10, 55 and 11 % and gated: play repeated frames in every fight. A fade changes every quarter by much the same share:
         // the largest change at most three times the smallest (the water's darkening: 24-27 %; the transitions' 7-60 % frames
         // that differ more are the unexplained share's, CG2)
@@ -85,7 +85,7 @@ void main() {
         }
         const float n = float(((pc.size.x + 7) / 16) * ((pc.size.y + 7) / 16)) * 1024.0;
         // (2026-12-01, CG3b: the user's 02-12-14 video, a fade to black with the camera panning past a bush: the quarters darkened
-        // by 14-61 % a game frame, the largest 4.4-6.4x the smallest (the bush coming in), so not gated: torn white blobs of Navi
+        // by 14-61 % a game frame, the largest 4.4-6.4x the smallest (the bush coming in), so not gated: torn white blobs of the guide
         // and the sky in the made frames. A darkening, every quarter darker by over pc.fade %, may be uneven up to 8x; a
         // brightening keeps 3x (the sword's flash: +6/+10/+55/+11 %, 9x))
         const bool darker = tb < ta;

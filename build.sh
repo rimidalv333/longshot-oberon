@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Longshot Oberon: builds the PS5 title folder PPSA93339 from your own game file, on Linux, Ubuntu under WSL, or macOS.
 #
-#   ./build.sh [your oot.nup] [--jobs N] [--out DIR] [--skip-hash-check]
+#   ./build.sh [your game.nup] [--jobs N] [--out DIR] [--skip-hash-check]
 #
-# With no game file named, the .nup beside build.sh is used (put your oot.nup in this folder and run ./build.sh).
+# With no game file named, the .nup beside build.sh is used (put your game.nup in this folder and run ./build.sh).
 #
 # Everything the build needs comes in deps/ (the release zip): clang/lld 18, Python with its packages, the PS5 payload
 # SDK, RADV (PS5_Mesa) and PS5_Vulkan's link tools, FFmpeg, zstd, the Vulkan headers. Nothing is
 # downloaded and nothing needs installing. The only input is your game file: T2NhcmluYSBvZiBUaW1lIE5TMg==
-# (NS2) 1.1.1 as a .nup. Its title and update, the hashes the .nup holds for each file the build reads, and the
+# 1.1.1 as a .nup. Its title and update, the hashes the .nup holds for each file the build reads, and the
 # game's program (EXEFS_SHA256 below) are checked before anything is built.
 #
 # A step that is done is not done again: after an interrupted run, run it again. Nothing made from your game leaves
@@ -17,6 +17,18 @@
 # --jobs N           compile N files at once (default: one per 6 GB of memory, at most your cores)
 # --out DIR          also copy the finished PPSA93339 folder into DIR
 # --skip-hash-check  on by default since 3.0.0 (see below); still taken, it changes nothing
+#
+# -----------------------------------------------------------------------------------------------------
+# DISTRIBUTION NOTICE
+#
+# This builds a PORT. It contains no game data. The only lawful and supported use is to build it, yourself,
+# from a copy of the game you own and dumped yourself, and run it on your own console.
+#
+# Distributing this project already built — as a PKG, an FPKG, or an archive of the whole project with the
+# game included — distributes that copyrighted game to people who do not own it. That is piracy, and it is
+# not endorsed by this project's author, whatever form it takes. Keep the credits intact; do not pass the
+# work off as an original or anonymous build.
+# -----------------------------------------------------------------------------------------------------
 set -euo pipefail
 # (macOS) Which platform this is: the toolchain comes from Homebrew there, not from deps/, and a few tools differ
 is_macos=; [[ $(uname -s) == Darwin ]] && is_macos=1
@@ -26,7 +38,7 @@ ncores() { if command -v nproc > /dev/null 2>&1; then nproc; else sysctl -n hw.n
 export LC_ALL=C
 
 TITLE_ID=PPSA93339
-VERSION=4.0.2
+VERSION=4.5.0
 # (the game's program as the build lifts it, decompressed: the same from any good dump of 1.1.1)
 EXEFS_SHA256="2591fb99008d0814f8056c3f36b36790048ed857ff0ae2bb3a4c1e37b960a4de  main
 94c154d83cbaca00d092958cc2b3a0494d7308fe49de8cb33ece7e9e67303ea7  main.npdm
@@ -57,8 +69,8 @@ if [[ -z $game ]]; then   # (NUP1: the .nup beside build.sh, when none is named)
     shopt -s nullglob nocaseglob
     nups=("$root"/*.nup)
     shopt -u nullglob nocaseglob
-    (( ${#nups[@]} )) || die "no game file: put your oot.nup beside build.sh, or name it: ./build.sh <your oot.nup> [--jobs N] [--out DIR]"
-    (( ${#nups[@]} == 1 )) || die "more than one .nup beside build.sh (${nups[*]##*/}): name the one to use: ./build.sh <your oot.nup>"
+    (( ${#nups[@]} )) || die "no game file: put your game.nup beside build.sh, or name it: ./build.sh <your game.nup> [--jobs N] [--out DIR]"
+    (( ${#nups[@]} == 1 )) || die "more than one .nup beside build.sh (${nups[*]##*/}): name the one to use: ./build.sh <your game.nup>"
     game=${nups[0]}
 fi
 [[ -f $game ]] || die "no such file: $game"
@@ -147,9 +159,12 @@ if [[ -n $is_macos ]]; then
 fi
 export PS5_DEPS="$deps" LONGSHOT_VERSION="oberon-$VERSION"
 # (2026-11-27) The settings this release is built and tested with, as build.cmd sets them: the lifted code's floats as host
-# floats (nx2/fp_native.py) and the game's hot code built with the shipped profile. Set either one outside to change it; set it
+# floats (recomp/fp_native.py) and the game's hot code built with the shipped profile. Set either one outside to change it; set it
 # empty (RX_FP_NATIVE= PS5_PGO=) for a build without it
-export RX_FP_NATIVE="${RX_FP_NATIVE-1}" PS5_PGO="${PS5_PGO-$root/ps5/profiles/vk.profdata}"
+# (2026-12-22, TURBO6) RX_FP_NATIVE=2: the float helpers as the host's own instructions in the hot functions too (1: as before).
+# GAME_LIFT_FAST=1: the game translated with registers and flags as C locals (recomp/lift_fast.py). ps5/profiles/vk.profdata holds the hot
+# functions' counts for that form: GAME_LIFT_FAST=0 builds them without a profile
+export RX_FP_NATIVE="${RX_FP_NATIVE-2}" PS5_PGO="${PS5_PGO-$root/ps5/profiles/vk.profdata}" GAME_LIFT_FAST="${GAME_LIFT_FAST-1}"
 unset PYTHONPATH PYTHONHOME
 if [[ -n $is_macos ]]; then
     if [[ -n ${PS5_PYTHON:-} ]]; then
@@ -195,7 +210,7 @@ elif [[ $(cat "$check" 2> /dev/null) == "$mark" ]]; then
 else
     note "(if this check fails on a dump you know is good, run the same command again with --skip-hash-check at the end)"
     if ! "$python" -I -X utf8 ps5/tools/check_nup.py "$game" | sed 's/^/    /'; then
-        die "$(basename -- "$game") is not a good .nup of Ocarina of Time 1.1.1 (see above). If you are sure it is your own good
+        die "$(basename -- "$game") is not a good .nup of the game's version 1.1.1 (see above). If you are sure it is your own good
 dump (the check re-reads each file up to five times; a PC with unstable memory, XMP/EXPO on, can fail it), you can try:
     bash build.sh $(printf '%q' "$game") --skip-hash-check
 That build is unsupported: a damaged file then shows as crashes or wrong pictures in the game."
@@ -208,11 +223,11 @@ exefs_ok() {   # the extracted program is the one this build is for
 }
 
 step "the game's program: read out of the .nup and translated to C (5 to 15 minutes)"
-# (LF1: the lift's passes and their switches are in the key too, so OOT_LIFT_FAST or an A64_* change translates the game again)
-lift_env=$(env | grep -E '^(OOT_LIFT_FAST|A64_[A-Z0-9_]+)=' | LC_ALL=C sort | tr '\n' ' ' || true)
-lift_hash=$( (sha256sum nx2/lift.py nx2/oot_patches.py nx2/split_hot.py ps5/profiles/hot_funcs_longshot_v3.txt \
-    nx2/fastfp.py nx2/fastvec.py nx2/vecfp.py nx2/fpxkeep.py nx2/cmpflags.py nx2/guest_locals.py nx2/lift_fast.py \
-    nx2/ran_funcs.txt nx2/oot_shadow.py; printf '%s\n' "$lift_env") | sha256sum | cut -c1-16)
+# (LF1: the lift's passes and their switches are in the key too, so GAME_LIFT_FAST or an A64_* change translates the game again)
+lift_env=$(env | grep -E '^(GAME_LIFT_FAST|A64_[A-Z0-9_]+)=' | LC_ALL=C sort | tr '\n' ' ' || true)
+lift_hash=$( (sha256sum recomp/lift.py recomp/game_patches.py recomp/split_hot.py ps5/profiles/hot_funcs_longshot_v4.txt \
+    recomp/fastfp.py recomp/fastvec.py recomp/vecfp.py recomp/fpxkeep.py recomp/cmpflags.py recomp/guest_locals.py recomp/lift_fast.py \
+    recomp/scalarfp.py recomp/chunks.py recomp/ran_funcs.txt recomp/game_shadow.py; printf '%s\n' "$lift_env") | sha256sum | cut -c1-16)
 lift_mark="$nup_id $lift_hash"
 lift_done=$(cat work/lift/.done 2> /dev/null || true)
 if [[ -f work/lift/sa/gen/a64_table.c && -f work/lift/sa/image/image.bin && ( $lift_done == "$lift_mark" || ( $lift_done == "$nup_id "* && $lift_done == *" $lift_hash" ) ) ]]; then
@@ -221,20 +236,20 @@ else
     rm -f work/lift/.done
     for attempt in 1 2 3; do
         rm -rf -- "$root/work/game"
-        run game-extract "$python" -I -u -X utf8 nx2/nup.py "$game" --only exefs --extract "$root/work/game"
+        run game-extract "$python" -I -u -X utf8 recomp/nup.py "$game" --only exefs --extract "$root/work/game"
         exefs_ok && break
         note "the extracted program does not match its hash (attempt $attempt): extracting it again"
-        (( attempt < 3 )) || die "the game's program never extracted right: not Ocarina of Time 1.1.1, or this PC's memory is unstable"
+        (( attempt < 3 )) || die "the game's program never extracted right: not the game's version 1.1.1, or this PC's memory is unstable"
     done
     mkdir -p "$root/work/lift/image"
-    OOT_WORK="$root/work/lift" A64_HOT_FUNCS="$root/ps5/profiles/hot_funcs_longshot_v3.txt" A64_HOT_CHUNK=1 \
-        run game-lift "$python" -I -u -X utf8 nx2/lift.py --standalone --write --exefs "$root/work/game/exefs" --work "$root/work/lift"
-    lift_fast_lc=$(printf '%s' "${OOT_LIFT_FAST:-}" | tr '[:upper:]' '[:lower:]')
-    if [[ -n ${OOT_LIFT_FAST:-} && $lift_fast_lc != 0 && $lift_fast_lc != false && $lift_fast_lc != off && $lift_fast_lc != no ]]; then   # (LF1: every patch made again, nx2/lift_guard.py)
-        "$python" -I nx2/lift_guard.py "$logs/game-lift.log" || die "the lift with OOT_LIFT_FAST lost a game patch (above): build with OOT_LIFT_FAST=0"
+    GAME_WORK="$root/work/lift" A64_HOT_FUNCS="$root/ps5/profiles/hot_funcs_longshot_v4.txt" A64_HOT_CHUNK=1 \
+        run game-lift "$python" -I -u -X utf8 recomp/lift.py --standalone --write --exefs "$root/work/game/exefs" --work "$root/work/lift"
+    lift_fast_lc=$(printf '%s' "${GAME_LIFT_FAST:-}" | tr '[:upper:]' '[:lower:]')
+    if [[ -n ${GAME_LIFT_FAST:-} && $lift_fast_lc != 0 && $lift_fast_lc != false && $lift_fast_lc != off && $lift_fast_lc != no ]]; then   # (LF1: every patch made again, recomp/lift_guard.py)
+        "$python" -I recomp/lift_guard.py "$logs/game-lift.log" || die "the lift with GAME_LIFT_FAST lost a game patch (above): build with GAME_LIFT_FAST=0"
     fi
-    run game-split-hot "$python" -I nx2/split_hot.py work/lift/sa/gen
-    run game-patches "$python" -s -E nx2/oot_patches.py work/lift/sa/gen
+    run game-split-hot "$python" -I recomp/split_hot.py work/lift/sa/gen 16   # (TURBO10, GC1: 161 MB of C, in 16 pieces)
+    run game-patches "$python" -s -E recomp/game_patches.py work/lift/sa/gen
     printf '%s\n' "$lift_mark" > work/lift/.done
 fi
 
@@ -243,20 +258,20 @@ romfs="$root/work/romfs"
 assets="$root/work/assets"
 # (UPGRADE1: shader list, button prompts and loading icon each carry their own script stamp, so an upgrade that updates
 # prompts or the loading icon regenerates only those in seconds instead of keeping stale 3.2.0 assets or re-extracting Shader/)
-shader_hash=$(sha256sum nx2/shader_census.py | cut -c1-16)
+shader_hash=$(sha256sum recomp/shader_census.py | cut -c1-16)
 assets_mark="$nup_id $shader_hash"
-prompts_hash=$( (sha256sum nx2/prompt_assets.py nx2/prompt_faces.py nx2/prompt_draw.py nx2/prompt_keys.py host/prompts.c; \
-    find nx2/prompt_faces -type f -name '*.png' 2> /dev/null | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done) | sha256sum | cut -c1-16)
+prompts_hash=$( (sha256sum recomp/prompt_assets.py recomp/prompt_faces.py recomp/prompt_draw.py recomp/prompt_keys.py host/prompts.c; \
+    find recomp/prompt_faces -type f -name '*.png' 2> /dev/null | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done) | sha256sum | cut -c1-16)
 prompts_mark="$nup_id $prompts_hash"
-icon_hash=$(sha256sum nx2/loading_icon.py | cut -c1-16)
+icon_hash=$(sha256sum recomp/loading_icon.py | cut -c1-16)
 icon_mark="$nup_id $icon_hash"
 assets_done=$(cat "$assets/.done" 2> /dev/null || true)
-if [[ -f $assets/longshot_shaders.bin && ( $assets_done == "$assets_mark" || ( $shader_hash == 7b231b8ec607c26a && $assets_done == "$nup_id "* ) ) ]]; then
+if [[ -f $assets/longshot_shaders.bin && ( $assets_done == "$assets_mark" || ( $shader_hash == 330ff756fb5f6e19 && $assets_done == "$nup_id "* ) ) ]]; then
     note "shader list done already, from this file"
 else
     rm -rf -- "$assets" "$romfs"
     mkdir -p "$assets"
-    run game-romfs "$python" -I -u -X utf8 nx2/nup.py "$game" --only romfs --extract "$root/work/romfs-extract" \
+    run game-romfs "$python" -I -u -X utf8 recomp/nup.py "$game" --only romfs --extract "$root/work/romfs-extract" \
         --romfs-parts "Shader/,Layout2Shader/,Lib/,Movie/Ndve/,Effect/,Pack/ZsDic.pack.zs,System/Resource/,UI/Layout2Archive/,Font2/"
     found=$(find "$root/work/romfs-extract" -maxdepth 3 -type d -name romfs | head -1)
     [[ -n $found ]] || die "the .nup's romfs was not extracted; the log: $logs/game-romfs.log"
@@ -266,18 +281,18 @@ else
     fi
     mv -- "$found" "$romfs"
     rm -rf -- "$root/work/romfs-extract"
-    run shader-list "$python" -I -X utf8 nx2/shader_census.py "$romfs" --out "$assets/longshot_shaders.bin"
+    run shader-list "$python" -I -X utf8 recomp/shader_census.py "$romfs" --out "$assets/longshot_shaders.bin"
     # (without the prompts the game is built all the same and shows the Switch's icons)
-    if "$python" -I -X utf8 nx2/prompt_assets.py --romfs "$romfs" --out "$assets/prompts" > "$logs/prompts.log" 2>&1; then
+    if "$python" -I -X utf8 recomp/prompt_assets.py --romfs "$romfs" --out "$assets/prompts" > "$logs/prompts.log" 2>&1; then
         printf '%s\n' "$prompts_mark" > "$assets/.prompts.done"
         note "button prompts made"
     else
         rm -rf -- "$assets/prompts" "$assets/.prompts.done"
         note "warning: the button prompts were not made (the log: $logs/prompts.log)"
     fi
-    # (LOADICON2: the game's Triforce loading icon for the minimal start-up screen, RX_VK_MINIMAL_LOADSCREEN=1; none: that
+    # (LOADICON2: the game's emblem loading icon for the minimal start-up screen, RX_VK_MINIMAL_LOADSCREEN=1; none: that
     # screen black alone)
-    if "$python" -I -X utf8 nx2/loading_icon.py --romfs "$romfs" --out "$assets/loading_icon.bin" > "$logs/loading_icon.log" 2>&1; then
+    if "$python" -I -X utf8 recomp/loading_icon.py --romfs "$romfs" --out "$assets/loading_icon.bin" > "$logs/loading_icon.log" 2>&1; then
         printf '%s\n' "$icon_mark" > "$assets/.loading_icon.done"
     else
         rm -f -- "$assets/.loading_icon.done"
@@ -289,10 +304,10 @@ fi
 if [[ ! -f $assets/prompts/External.bfotf || $(cat "$assets/.prompts.done" 2> /dev/null) != "$prompts_mark" ]]; then   # (UPGRADE1: prompts missing or scripts changed: extract only its files)
     rm -rf -- "$root/work/prompts-extract" "$assets/prompts" "$assets/.prompts.done"
     mkdir -p "$assets"
-    if "$python" -I -u -X utf8 nx2/nup.py "$game" --only romfs --extract "$root/work/prompts-extract" \
+    if "$python" -I -u -X utf8 recomp/nup.py "$game" --only romfs --extract "$root/work/prompts-extract" \
         --romfs-parts "Pack/ZsDic.pack.zs,System/Resource/,UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs,UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs,Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs,Font2/Scalable/ClarimoUDPE-DemiBold.Nin_Ounce_NVN2.bfotf.zs" > "$logs/prompts.log" 2>&1; then
         found=$(find "$root/work/prompts-extract" -maxdepth 3 -type d -name romfs | head -1)
-        if [[ -n $found ]] && "$python" -I -X utf8 nx2/prompt_assets.py --romfs "$found" --out "$assets/prompts" >> "$logs/prompts.log" 2>&1; then
+        if [[ -n $found ]] && "$python" -I -X utf8 recomp/prompt_assets.py --romfs "$found" --out "$assets/prompts" >> "$logs/prompts.log" 2>&1; then
             printf '%s\n' "$prompts_mark" > "$assets/.prompts.done"
             note "button prompts made"
         else
@@ -307,10 +322,10 @@ fi
 if [[ ! -f $assets/loading_icon.bin || $(cat "$assets/.loading_icon.done" 2> /dev/null) != "$icon_mark" ]]; then   # (LOADICON2/UPGRADE1: its two files alone, a few seconds)
     rm -rf -- "$root/work/icon-extract" "$assets/.loading_icon.done"
     mkdir -p "$assets"
-    if "$python" -I -u -X utf8 nx2/nup.py "$game" --only romfs --extract "$root/work/icon-extract" \
+    if "$python" -I -u -X utf8 recomp/nup.py "$game" --only romfs --extract "$root/work/icon-extract" \
         --romfs-parts "Pack/ZsDic.pack.zs,UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs" > "$logs/loading_icon.log" 2>&1; then
         found=$(find "$root/work/icon-extract" -maxdepth 3 -type d -name romfs | head -1)
-        if [[ -n $found ]] && "$python" -I -X utf8 nx2/loading_icon.py --romfs "$found" --out "$assets/loading_icon.bin" >> "$logs/loading_icon.log" 2>&1; then
+        if [[ -n $found ]] && "$python" -I -X utf8 recomp/loading_icon.py --romfs "$found" --out "$assets/loading_icon.bin" >> "$logs/loading_icon.log" 2>&1; then
             printf '%s\n' "$icon_mark" > "$assets/.loading_icon.done"
         fi
     fi
@@ -322,7 +337,11 @@ step "the title: the game, the runtime and the renderer compiled and linked (30 
 # (2026-11-26) A failed compile is tried once more by itself: what compiled is kept, so the second run only does what is left. A
 # compiler killed once (memory short, a PC's unstable memory) usually gets through the second time. PS5_VK_PGO set outside
 # (a counting build, "gen", or another profile) is used instead of the shipped profile
-vk_pgo="${PS5_VK_PGO:-$root/ps5/profiles/vk.profdata}"
+# (2026-12-22, TURBO7) the renderer's own profile, beside the game's (ps5/profiles/vk.profdata, PS5_PGO above): a change of it does not make the
+# game's hot files compile again
+vk_pgo="$root/ps5/profiles/vk_render.profdata"
+[[ -f $vk_pgo ]] || vk_pgo="$root/ps5/profiles/vk.profdata"
+vk_pgo="${PS5_VK_PGO:-$vk_pgo}"
 for attempt in 1 2; do
     if PS5_VK_PGO="$vk_pgo" PS5_VK_LTO=thin "$python" -I ps5/build.py --jobs "$jobs" 2>&1 | tee "$logs/title.log"; then
         break
@@ -341,7 +360,7 @@ cp -- "$assets/longshot_shaders.bin" "$title/"
 # list adds. The same sources always merge into the same bytes
 rm -f -- "$title/longshot_pipeline_states_shipped.bin"
 if [[ -d $root/assets/pipeline_states ]]; then
-    if "$python" -I "$root/nx2/pipeline_states.py" merge --dir "$root/assets/pipeline_states" \
+    if "$python" -I "$root/recomp/pipeline_states.py" merge --dir "$root/assets/pipeline_states" \
             --out "$title/longshot_pipeline_states_shipped.bin" > "$logs/pipeline_states.log" 2>&1; then
         note "shipped pipeline list: $(tail -n 1 "$logs/pipeline_states.log")"
     else
@@ -356,7 +375,14 @@ rm -f -- "$title/loading_icon.bin"
 cp -r -- "$root/title/mods" "$title/mods"
 rm -rf -- "$title/fonts"   # (CJK1: Noto Sans CJK for the menu in Japanese, Korean and Chinese; OFL, its licence beside them)
 [[ -d $root/title/fonts ]] && cp -r -- "$root/title/fonts" "$title/fonts"
-[[ -f $title/longshot_options.ini ]] || cp -- "$root/title/longshot_options.ini" "$title/"
+# (2026-12-25) the options defaults are the shipped ones every build, the same way the env file is: before, an ini already in
+# dist/ was kept (|| cp), so a build's new defaults (the native-60 profile: frame_generation=0, frame_rate_cap=0) never
+# reached a rebuilt folder. One edited by hand is kept beside it as longshot_options.previous.ini
+if [[ -f $title/longshot_options.ini ]] && ! cmp -s -- "$title/longshot_options.ini" "$root/title/longshot_options.ini"; then
+    cp -- "$title/longshot_options.ini" "$title/longshot_options.previous.ini"
+    note "longshot_options.ini replaced by the shipped one; the one there before: longshot_options.previous.ini"
+fi
+cp -- "$root/title/longshot_options.ini" "$title/"
 # (2026-12-13) the env file is the shipped one every build, as win_build.py does: kept when it was already there, it stayed at
 # 3.1.0's in dist/ and the build's new defaults and switches (RX_VK_TEX_MAX_DIM=1536, the opt-ins) never reached the console.
 # One edited by hand is kept beside it as longshot_env.previous.txt
@@ -378,10 +404,9 @@ Built: $title ($(du -sh -- "$title" | cut -f1))
 
 On the console, with its homebrew environment running and an FTP server on:
   1. Copy the whole $TITLE_ID folder to /data/homebrew/$TITLE_ID.
-  2. Copy your game file, named oot.nup, to one of these (the first one there is used):
-       /data/homebrew/$TITLE_ID/oot.nup       in the title folder itself: everything in one folder
-       /data/lichii/roms/oot/oot.nup          shared with PS5_Lichii (make the folders)
-       /data/prosperoeden/roms/oot/oot.nup    PS5_Lichii's older folder
+  2. Copy your game file, named game.nup, to one of these (the first one there is used):
+       /data/homebrew/$TITLE_ID/game.nup       in the title folder itself: everything in one folder
+       or leave it in PS5_Lichii's rom folder, if it is there already
      or any path, set as HOS_PS5_NUP=<path> in longshot_env.txt.
   3. Start Longshot Oberon from the home screen (ShadowMountPlus puts it there) or your homebrew launcher.
 The first start translates every shader into the title's cache/ folder (several hours, once); the title closes when

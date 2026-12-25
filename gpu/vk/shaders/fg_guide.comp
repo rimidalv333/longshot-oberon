@@ -1,28 +1,41 @@
 #version 450
 // (2026-12-16, LSG2, LSG3) A made frame that comes from the pictures alone (vk_lossless.cpp: Lossless Scaling's shaders), helped
 // where it is weak and left alone where it is strong. Strong: leaves, smoke, sparks, water, shadows, all that the game's motion
-// says nothing of. Weak: what repeats (steps, columns, grass) beside something that moves, and Link when he turns fast: two of
+// says nothing of. Weak: what repeats (steps, columns, grass) beside something that moves, and the hero when he turns fast: two of
 // him, half as strong, or his edges bent (test6.log's recordings). There the game knows better: the camera's motion for the still
 // world and each figure's own motion (the same FSR 3.1 is given). So:
 //   pass 0 (figures) where the figures were (bit 0), will be halfway (bit 1) and are (bit 2), their own motion halfway
 //   pass 1 (grow)    those outlines closed over their small gaps and 6 pixels wider (4 times: across and down, out and back in)
-//   pass 2 (ground)  each 8x8 tile: the still world's motion in it; is it all light (Navi)?
+//   pass 2 (ground)  each 8x8 tile: the still world's motion in it; is it all light (the guide)?
 //   pass 3 (fill)    that motion where a figure covers the whole tile, from the tiles around; the light tiles' glow around them
 //   pass 4 (mark)    does a tile look different in the two frames where the camera says they show the same place, and no figure
 //                    stood there: something the game's motion does not know. A shadow passing over is not (the same colours, darker)
 //   pass 5 (spread)  those tiles grown along the way the world moves between the two frames, as what moves is somewhere between
 //   pass 6 (weight)  how far the still world is to be taken from the two frames themselves
 //   pass 7 (apply)   it is, and a figure from the two frames by its own motion, where both agree; the made frame everywhere else
-// What lies behind a figure in one frame is taken from the other one alone: no second, half strong Link beside him
+// What lies behind a figure in one frame is taken from the other one alone: no second, half strong hero beside him
 // (2026-12-16, LSG4, pc.more) The same for the still world's own near things: a tree trunk or a gravestone close to the camera, which
 // the world behind slides past when the camera turns. The frame before's depth is kept (pass 8), and what either frame has hidden
 // behind something nearer is taken from the other alone; the mark pass does not take it for something moving any more. And what is
 // laid over the picture as a whole, as the darkening at the edges while a target is locked on, stands still while the world moves
 // under it: where a strip along the picture's edge comes from one frame alone, its brightness is brought to what it is there
+// (2026-12-25, LEAN1) Passes 9 to 12 are passes 1, 2, 4 and 3 made for the GPU's caches, their results the same to the bit. A thread a tile, as
+// 2 and 4 were, looks at its nine places one after the other while the threads beside it look 8 pixels further: 64 of them read 64
+// lines of the cache for a pixel each, all of the picture's tiles at the same time, and the lines were gone before the next place
+// needed them (fgcost.log: the guide 5.7 ms at 2560x1440 where Lossless Scaling's own 296 steps take 2.8). Now a thread a place,
+// neighbours beside neighbours, and the tile's sum in the group's own memory, in the order it had. RX_VK_FG_LEAN=0: 1 to 4
 #ifndef PASS
 #define PASS 7
 #endif
+#define GROUND (PASS == 2 || PASS == 10)
+#define MARK (PASS == 4 || PASS == 11)
+#if PASS == 9
+layout(local_size_x = 64, local_size_y = 1) in;    // (a piece of a line)
+#elif PASS == 10 || PASS == 11
+layout(local_size_x = 24, local_size_y = 24) in;   // (8 x 8 tiles of 3 x 3 places)
+#else
 layout(local_size_x = 8, local_size_y = 8) in;
+#endif
 layout(push_constant, row_major) uniform P {
     mat4 reproject;   // (the new frame's jittered clip space to the frame before's without its jitter: dlss_prep.comp's)
     vec2 jitter;      // (the new frame's, in clip space)
@@ -34,7 +47,7 @@ layout(push_constant, row_major) uniform P {
     int trust;        // (JL1: 1 the game's depth and motion held against the pictures themselves, not their tiles' means alone)
 } pc;
 const int kTile = 8;
-/// (JL1) Nearer than this (2.5 times the camera's near plane, reversed depth over 0.4), the game fades out what is there (Link's
+/// (JL1) Nearer than this (2.5 times the camera's near plane, reversed depth over 0.4), the game fades out what is there (the hero's
 /// head as the camera comes to it, the walls of a hole he crawls through) and still writes it into its depth and motion: there
 /// the game's depth and motion are taken only where the pictures show them
 const float kFadeNear = 0.4;
@@ -44,7 +57,7 @@ const float kFadeNear = 0.4;
 bool inside(vec2 uv) { return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))); }
 float gap(vec3 x, vec3 y) { const vec3 d = abs(x - y); return max(d.r, max(d.g, d.b)); }
 
-#define USES_DEPTH (PASS == 0 || PASS == 2 || PASS == 4 || PASS == 6 || PASS == 7)
+#define USES_DEPTH (PASS == 0 || GROUND || MARK || PASS == 6 || PASS == 7)
 #if USES_DEPTH
 layout(binding = 2) uniform sampler2D depth;      // (reversed: 1 - the game's)
 layout(binding = 3) uniform sampler2D motion;     // (render pixels from the new frame toward the one before, the figures' own in it)
@@ -65,18 +78,18 @@ bool figure(ivec2 t, out vec2 own) {
     return length(own - c) > 1.5 + 0.03 * length(c);
 }
 #endif
-#if PASS == 4 || PASS == 6 || PASS == 7
+#if MARK || PASS == 6 || PASS == 7
 layout(binding = 4) uniform sampler2D scene_a;    // (the frame before, without its HUD)
 layout(binding = 5) uniform sampler2D scene_b;    // (the new frame, without its HUD)
-#elif PASS == 2
+#elif GROUND
 layout(binding = 4) uniform sampler2D scene_b;
 #endif
-#if PASS == 2 || PASS == 4 || PASS == 6 || PASS == 7
+#if GROUND || MARK || PASS == 6 || PASS == 7
 layout(binding = 1, r32ui) uniform readonly uimage2D outlines;
 uint outline(vec2 uv) { return imageLoad(outlines, clamp(ivec2(uv * vec2(half_size)), ivec2(0), half_size - 1)).r; }
 const uint kThen = 1u, kMiddle = 2u, kNow = 4u;
 #endif
-#if PASS == 4 || PASS == 6 || PASS == 7
+#if MARK || PASS == 6 || PASS == 7
 layout(binding = 6) uniform sampler2D ground;     // (yz: the still world's motion, 0..1 of the picture; w: a light's glow near; passes
                                                   // 6 and 7, x: something the game does not know moves here)
 /// The still world's motion at uv of the new frame: behind a figure, that of the tiles around it
@@ -92,7 +105,7 @@ vec2 still_at(vec2 u, out vec2 m) {
 }
 #endif
 
-#if PASS == 4 || PASS == 6 || PASS == 7
+#if MARK || PASS == 6 || PASS == 7
 layout(binding = 9) uniform sampler2D depth_then;   // (LSG4: the frame before's depth, reversed)
 float nearness(vec2 uv) { return texelFetch(depth, texel(uv), 0).r; }
 /// Whether the frame before shows the still surface the new one has at q (its motion m), or something nearer over it
@@ -180,7 +193,7 @@ void find(vec2 u, out vec2 q, out vec2 m, out bool b, out bool a, out float edge
 }
 #endif
 
-#if PASS == 4 || PASS == 7
+#if MARK || PASS == 7
 /// (JL1) What the two frames show at a and b, a 4 pixel box each (grass that shimmers is the same grass), each against what the other
 /// shows around its place, 3 pixels away: whether one of them lies within the other's, its light as bright as the other's. Where
 /// the motion is the surface's, it does, also at the edge of something near; where it is something else's, a textured surface
@@ -287,7 +300,7 @@ void main() {
         }
     imageStore(tile, t, vec4(0.0, m, known + (lit >= 3 ? 2.0 : 0.0)));
 }
-#elif PASS == 3   // ---- fill ----
+#elif PASS == 3 || PASS == 12   // ---- fill (12: LEAN1, after pass 10) ----
 layout(binding = 0, rgba16f) uniform writeonly image2D filled;
 layout(binding = 1) uniform sampler2D tile;
 const ivec2 kWays[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(1, -1), ivec2(-1, 1), ivec2(-1, -1));
@@ -313,6 +326,14 @@ void main() {
         if (all_w > 0.0) m = sum / all_w;
     }
     float glow = 0.0;   // (18 tiles around a light, every other one looked at: a light is larger than a tile)
+#if PASS == 12
+    // (LEAN1: most of the picture has no light near: up to 36 looks at what pass 10 said of each 8 x 8 tiles, for 361)
+    const ivec2 lo = max(t - 18, ivec2(0)) >> 3, hi = min(t + 18, tiles - 1) >> 3;
+    bool lights = false;
+    for (int y = lo.y; y <= hi.y; y++)
+        for (int x = lo.x; x <= hi.x; x++) lights = lights || texelFetch(tile, ivec2(x, y) * 8, 0).x > 0.5;
+    if (lights)
+#endif
     for (int y = -18; y <= 18; y += 2)
         for (int x = -18 + (y >> 1 & 1); x <= 18; x += 2)
             if (texelFetch(tile, clamp(t + ivec2(x, y), ivec2(0), tiles - 1), 0).w > 1.5)
@@ -350,7 +371,7 @@ void main() {
         if ((max(la, lb) < 0.6 || laid_over) && shade < 0.04) e = min(e, shade);
         mark = smoothstep(0.05, 0.11, e);
         // (JL1: most of the tile's places not where the motion says, whatever its mean: the game's depth and motion are of something
-        // the pictures do not show. Near the camera the game fades out what would fill the screen, Link and the walls of a hole he
+        // the pictures do not show. Near the camera the game fades out what would fill the screen, the hero and the walls of a hole he
         // crawls through, and still writes them into its depth and motion: moved by them, the stone behind broke into shards)
         if (pc.trust != 0 && bad >= max(3.0, 0.5 * n)) mark = max(mark, 1.0);
     }
@@ -432,6 +453,133 @@ void main() {
         }
     }
     imageStore(weight, g, vec4(light, w));
+}
+#elif PASS == 9   // ---- grow, a line at a time (LEAN1): pass 1's outlines, each pixel read once instead of 27 times ----
+layout(binding = 0, r32ui) uniform writeonly uimage2D to;
+layout(binding = 1, r32ui) uniform readonly uimage2D from;
+shared uint line_bits[9];   // (for each of the outlines' three bits, which of the 64 + 26 pixels along the line have it)
+void main() {
+    const bool across = (pc.turn & 1) == 0, in_again = pc.turn >= 2;
+    const int r = in_again ? 10 : 13, li = int(gl_LocalInvocationID.x), first = int(gl_WorkGroupID.x) * 64, line = int(gl_WorkGroupID.y);
+    const int along = across ? half_size.x : half_size.y;
+    if (li < 9) line_bits[li] = 0u;
+    barrier();
+    for (int k = li; k < 64 + 2 * r; k += 64) {
+        const int at = clamp(first - r + k, 0, along - 1);
+        const uint v = imageLoad(from, across ? ivec2(at, line) : ivec2(line, at)).r;
+        for (int f = 0; f < 3; f++)
+            if ((v >> f & 1u) != 0u) atomicOr(line_bits[f * 3 + (k >> 5)], 1u << (k & 31));
+    }
+    barrier();
+    if (first + li >= along) return;
+    const uint all_of = (1u << (2 * r + 1)) - 1u;
+    uint m = 0u;
+    for (int f = 0; f < 3; f++) {
+        const int w = li >> 5, s = li & 31;
+        uint seen = line_bits[f * 3 + w] >> s;
+        if (s != 0) seen |= line_bits[f * 3 + w + 1] << (32 - s);
+        seen &= all_of;
+        if (in_again ? seen == all_of : seen != 0u) m |= 1u << f;
+    }
+    imageStore(to, across ? ivec2(first + li, line) : ivec2(line, first + li), uvec4(m));
+}
+#elif PASS == 10   // ---- ground, place by place (LEAN1): pass 2's tiles ----
+layout(binding = 0, rgba16f) uniform writeonly image2D tile;
+shared uint a_light;       // (one of the group's 8 x 8 tiles is a light: told in every one's x, so that pass 12 looks for lights only where there are some)
+shared vec4 place[576];   // (xy: the still world's motion there; z: its depth, 2 where a figure is; w: a figure's darkest channel, -1 none)
+int place_of(ivec2 tile_here, int x, int y) { return (tile_here.y * 3 + y) * 24 + tile_here.x * 3 + x; }
+void main() {
+    const ivec2 l = ivec2(gl_LocalInvocationID.xy), first = ivec2(gl_WorkGroupID.xy) * 8, of = first + l / 3;
+    vec4 p = vec4(0.0, 0.0, 2.0, -1.0);
+    if (all(lessThan(of, tiles))) {
+        const vec2 u = (vec2(of * kTile) + (vec2(l % 3) + 0.5) * (float(kTile) / 3.0)) / vec2(pc.size);
+        vec2 own;
+        if (figure(texel(u), own)) {
+            const vec3 c = textureLod(scene_b, u, 0.0).rgb;
+            p.w = min(c.r, min(c.g, c.b));
+        }
+        if ((outline(u) & kNow) == 0u) p.z = texelFetch(depth, texel(u), 0).r, p.xy = camera(u);
+    }
+    place[l.y * 24 + l.x] = p;
+    if (gl_LocalInvocationIndex == 0u) a_light = 0u;
+    barrier();
+    const ivec2 here = ivec2(gl_LocalInvocationIndex & 7u, gl_LocalInvocationIndex >> 3), t = first + here;
+    const bool mine = gl_LocalInvocationIndex < 64u && all(lessThan(t, tiles));
+    vec2 m = vec2(0.0);
+    float far = 2.0, known = 0.0;
+    int bright = 0, lit = 0;
+    if (mine) {
+        for (int y = 0; y < 3; y++)
+            for (int x = 0; x < 3; x++) {
+                const vec4 v = place[place_of(here, x, y)];
+                if (v.w > 0.6) bright++;
+                if (v.z < far) far = v.z, m = v.xy, known = 1.0;
+            }
+        if (bright >= 3) {   // (a light has three bright places of a figure at least: what is around the tile is looked at only then)
+            float around = 0.0;
+            for (int k = 0; k < 4; k++) {
+                const float a = float(k) * 0.785398;
+                const vec2 at = (vec2(t) + 0.5) * float(kTile), o = 100.0 * vec2(cos(a), sin(a));
+                around += 0.25 * min(dot(textureLod(scene_b, (at + o) / vec2(pc.size), 0.0).rgb, vec3(1.0 / 3.0)),
+                                     dot(textureLod(scene_b, (at - o) / vec2(pc.size), 0.0).rgb, vec3(1.0 / 3.0)));
+            }
+            for (int y = 0; y < 3; y++)
+                for (int x = 0; x < 3; x++)
+                    if (place[place_of(here, x, y)].w > max(0.6, 1.7 * around)) lit++;
+        }
+        if (lit >= 3) atomicOr(a_light, 1u);
+    }
+    barrier();
+    if (mine) imageStore(tile, t, vec4(a_light != 0u ? 1.0 : 0.0, m, known + (lit >= 3 ? 2.0 : 0.0)));
+}
+#elif PASS == 11   // ---- mark, place by place (LEAN1): pass 4's tiles ----
+layout(binding = 0, rgba16f) uniform writeonly image2D marks;
+shared vec4 in_then[576], in_now[576];   // (a place's colour in each frame; in_then's w: 0 not seen in both, 1 as the motion says, 2 not; in_now's: how near)
+void main() {
+    const ivec2 l = ivec2(gl_LocalInvocationID.xy), first = ivec2(gl_WorkGroupID.xy) * 8, of = first + l / 3;
+    vec4 pa = vec4(0.0), pb = vec4(0.0);
+    if (all(lessThan(of, tiles))) {
+        const vec2 u = (vec2(of * kTile) + (vec2(l % 3) + 0.5) * (float(kTile) / 3.0)) / vec2(pc.size);
+        vec2 q, m;
+        bool ok_b, ok_a;
+        float edge;
+        find(u, q, m, ok_b, ok_a, edge);
+        pb.w = nearness(u);
+        if (ok_b && ok_a) {
+            pa.rgb = textureLod(scene_a, q + m, 0.0).rgb, pb.rgb = textureLod(scene_b, q, 0.0).rgb;
+            pa.w = pc.trust != 0 && !fits(q + m, q) ? 2.0 : 1.0;
+        }
+    }
+    in_then[l.y * 24 + l.x] = pa, in_now[l.y * 24 + l.x] = pb;
+    barrier();
+    if (gl_LocalInvocationIndex >= 64u) return;
+    const ivec2 here = ivec2(gl_LocalInvocationIndex & 7u, gl_LocalInvocationIndex >> 3), t = first + here;
+    if (any(greaterThanEqual(t, tiles))) return;
+    vec3 a = vec3(0.0), b = vec3(0.0);
+    float n = 0.0, bad = 0.0, near = 0.0;
+    for (int y = 0; y < 3; y++)
+        for (int x = 0; x < 3; x++) {
+            const int i = (here.y * 3 + y) * 24 + here.x * 3 + x;
+            const vec4 va = in_then[i], vb = in_now[i];
+            near = max(near, vb.w);
+            if (va.w < 0.5) continue;
+            a += va.rgb, b += vb.rgb, n += 1.0;
+            if (va.w > 1.5) bad += 1.0;
+        }
+    float mark = 0.0;
+    if (n > 2.5) {   // (pass 4's, word for word)
+        a /= n, b /= n;
+        float e = gap(a, b);
+        const float la = dot(a, vec3(1.0 / 3.0)), lb = dot(b, vec3(1.0 / 3.0)), k = min(la, lb) / max(max(la, lb), 1e-3);
+        const float shade = la > lb ? gap(a * k, b) : gap(b * k, a);
+        const vec2 off = abs((vec2(t) + 0.5) * float(kTile) / vec2(pc.size) - 0.5);
+        const bool laid_over = pc.more != 0 && max(off.x, off.y) > 0.25 && k > 0.75;
+        if ((max(la, lb) < 0.6 || laid_over) && shade < 0.04) e = min(e, shade);
+        mark = smoothstep(0.05, 0.11, e);
+        if (pc.trust != 0 && bad >= max(3.0, 0.5 * n)) mark = max(mark, 1.0);
+    }
+    if (pc.trust != 0 && near > kFadeNear && (n < 2.5 || bad >= 2.0)) mark = 1.0;
+    imageStore(marks, t, vec4(mark, texelFetch(ground, t, 0).yzw));
 }
 #elif PASS == 8   // ---- keep (LSG4): this frame's depth, for the next one ----
 layout(binding = 0, r32f) uniform writeonly image2D kept;

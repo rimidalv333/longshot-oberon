@@ -7,7 +7,7 @@
 // use and again when the CPU wrote the storage (page write generations, vk_memory.cpp), no re-upload once the GPU
 // wrote the image (it is the content then), every image in GENERAL layout. ASTC, which desktop NVIDIA GPUs do not
 // sample, is decoded on the GPU from its block-linear storage by Eden's decoder (host_shaders/astc_decoder.comp,
-// with the NS2 GOB swizzle); other formats are unswizzled on the CPU straight into the staging memory.
+// with the console GOB swizzle); other formats are unswizzled on the CPU straight into the staging memory.
 #pragma once
 
 #include <atomic>
@@ -21,6 +21,20 @@
 namespace mkwvk {
 
 struct Texture {
+    // (2026-12-22, TURBO6 / TP1) what every use of a texture looks at, together: they lay over five cache lines of the object, and the first
+    // use of each texture in a submission waited for memory at one after another (turbo5's samples: 1.9 % of the render thread)
+    alignas(64) bool freed_listed = false;   // (finalized by the game and listed by blocks_hash: its image may serve a new texture)
+    bool reuse_retire = false;     // (its image served one: it goes at the next texture_frame unless used again first)
+    bool uploaded = false;    // from guest memory, as of upload_gen
+    bool gpu_written = false; // the GPU rendered, copied or stored into it: the image is the content
+    bool only_cleared = false; // (longshot) all the GPU did was clear it: what the CPU writes after still counts (a font cache's glyphs)
+    bool released = false;    // its texture was finalized after the GPU wrote it: CPU writes count again
+    std::atomic<uint8_t> sieve_visited{0};   // (longshot #2810) SIEVE second-chance bit: 1 once revisited on a later frame
+    uint32_t checked_epoch = 0;
+    uint64_t last_frame = 0;  // the present it was last used in (the cache's age)
+    uint64_t last_value = 0;  // the timeline value of the last submission that used it
+    uint64_t upload_value = 0;   // (the submission its last upload was recorded in, and the parallel replay's segment
+    uint64_t upload_seg = 0;     // that recorded it: one before it in the stream uploads it again)
     VkImage image = VK_NULL_HANDLE;
     VmaAllocation allocation = nullptr;
     VkFormat format = VK_FORMAT_UNDEFINED;   // the image's own format (views may be others of its class)
@@ -63,8 +77,7 @@ struct Texture {
     nvn_texlayout L{};
     int nvn_format = 0;       // the format it was made for
     // contents
-    bool uploaded = false;    // from guest memory, as of upload_gen
-    uint32_t upload_gen = 0;
+    uint32_t upload_gen = 0;   // (uploaded: above)
     uint64_t retry_frame = 0;   // (longshot #1162) an image whose upload failed: tried again from this frame (vk_texture.cpp)
     uint8_t upload_fails = 0;   // (base PS5, with #1162: failed uploads in a row; past 4 it is taken as uploaded, as before #1162)
     uint64_t map_sig = 0;     // (a texture in a virtual pool: its pages' mapping when last uploaded)
@@ -72,10 +85,7 @@ struct Texture {
     struct Run { uint64_t off, guest, n; };   // (and its storage as runs of contiguous guest memory)
     std::vector<Run> runs;
     uint32_t runs_maps_gen = ~0u;             // (the GPU mappings' generation the runs were made at)
-    bool gpu_written = false; // the GPU rendered, copied or stored into it: the image is the content
-    bool only_cleared = false; // (longshot) all the GPU did was clear it: what the CPU writes after still counts (a font cache's glyphs)
     uint32_t gpu_gen = 0;     // (the memory generation when the GPU last wrote it: CPU writes after it are taken)
-    bool released = false;    // its texture was finalized after the GPU wrote it: CPU writes count again
     uint32_t release_gen = 0;
     uint64_t gpu_draw_value = 0, gpu_draw_segment = 0;   // (last recording that wrote the image, for byte-exact storage invalidation)
     uint64_t gpu_wrote_seen = 0;   // (the newest finished GPU write into its storage it was uploaded after)
@@ -86,15 +96,7 @@ struct Texture {
     uint64_t written_back_hash = 0; // (its memory's hash after that write-back: still its own texels there, or the CPU's since)
     uint64_t verify_hash = 0;      // (RX_VK_VERIFY_DIM: its guest memory's hash when last uploaded)
     uint64_t blocks_hash = 0;      // (longshot) decoded ASTC: its blocks' hash at its last whole upload, 0 when unknown (astc_reuse.h)
-    bool freed_listed = false;     // (finalized by the game and listed by blocks_hash: its image may serve a new texture)
-    bool reuse_retire = false;     // (its image served one: it goes at the next texture_frame unless used again first)
-    uint32_t checked_epoch = 0;
-    uint64_t upload_value = 0;   // (the submission its last upload was recorded in, and the parallel replay's segment
-    uint64_t upload_seg = 0;     // that recorded it: one before it in the stream uploads it again)
-    uint64_t last_frame = 0;  // the present it was last used in (the cache's age)
-    std::atomic<uint8_t> sieve_visited{0};   // (longshot #2810) SIEVE second-chance bit: 1 once revisited on a later frame
     uint64_t first_render_frame = 0;   // the present it was first rendered into in (0: never)
-    uint64_t last_value = 0;  // the timeline value of the last submission that used it
     uint64_t bytes = 0;       // device memory it holds (the texels', or a sparse image's chunks)
     uint64_t pad = 0;         // (what the allocator gave it beyond that: padding and alignment; counted in the budget with bytes)
     uint32_t id = 0;          // (its creation number: diagnostics tell images at one address apart)
@@ -175,6 +177,9 @@ int64_t texture_frame_ns();           // (texture_frame as a whole: each present
 /// The texture an NVN texture's storage is (made and uploaded at first use, uploaded again when the CPU wrote its
 /// storage since). null for formats and targets that have no image (buffers, unknown formats).
 Texture* texture_get(const nvn_tex* t, bool for_sampling);
+/// (TURBO1 Phase 1) Lock-free, mutation-free texture/view/attachment lookups for parallel pre-resolve workers.
+/// Returns nullptr / VK_NULL_HANDLE on any miss, dirty texture, or uncached view so serial draw() handles it.
+Texture* texture_get_readonly(const nvn_tex* t, bool for_sampling);
 /// A view of it: the view's levels and layers (all when v is null), as view_type, in the view's format
 /// (attachment: one level, one layer; storage: one level, every layer, in a storage-capable format)
 enum class ViewUse { Sample, Attachment, Storage };
@@ -184,10 +189,17 @@ struct TextureAttachment {
     VkImage blocks = VK_NULL_HANDLE;   // A separate attachment holding the encoded blocks of a 3D BC mip
 };
 TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v);
+TextureAttachment texture_attachment_readonly(const Texture* tex, const nvn_tex* t, const nvn_view* v);
 void copy_block_attachment(VkCommandBuffer cmd, const Texture& tex, VkImage blocks, uint32_t level, uint32_t slice,
                            bool to_attachment);
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType view_type, ViewUse use,
                          VkFormat* format_out = nullptr, VkFormat force_format = VK_FORMAT_UNDEFINED);
+VkImageView texture_view_readonly(const Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType view_type, ViewUse use,
+                                  VkFormat* format_out = nullptr, VkFormat force_format = VK_FORMAT_UNDEFINED);
+/// (TURBO1 Phase 1) Serial consumption accounting on render_thread after a worker resolved a clean texture read-only.
+void texture_touch_note_readonly_use(Texture* tex, bool for_sampling);
+/// (TURBO2 Phase 1) Lock-free cleanliness check for a cached Texture* already held in worker TexMemo.
+bool texture_clean_readonly(const Texture* tex);
 /// (longshot) The format rules texture_get and texture_view follow (vk_texture.cpp), shared with the pipeline state list
 VkFormat image_format_of(VkFormat vf, bool astc_decoded);
 VkFormat view_format_of(VkFormat image, bool astc_decoded, bool bc, int view_nvn, ViewUse use, VkFormat force_format);
@@ -235,12 +247,14 @@ bool texture_gpu_written_ever(uint64_t gpu, uint64_t size);   // (longshot) its 
 /// submitted; the replay's lock held). How many were.
 int texture_flush_to_guest(uint64_t gpu, uint64_t size);
 size_t texture_count();
+int64_t texture_upload_ns();   // (TURBO8, FL1: the time in uploads since the start)
 uint64_t texture_made();
 void texture_unswizzle_stats(int64_t* bytes, int64_t* ns);
 uint64_t texture_bytes();
 /// A full memory barrier (all commands, all accesses): what separates dependent work for now
 /// (why: its label in RX_VK_PASS_TIMING's barrier lines)
-void full_barrier(VkCommandBuffer cmd, const char* why = "barrier (other)");
+/// keep: (TURBO5, GB1) with the GPU's L2 cache written back too, whatever RX_VK_BARRIER_LEAN says (a recording's end)
+void full_barrier(VkCommandBuffer cmd, const char* why = "barrier (other)", bool keep = false);
 // ---- (DS1, upstream #2705) depth/stencil images in their optimal layouts (HTILE / Hi-Z compression, fast Z-clears) ----
 /// RX_VK_DS_LAYOUTS=1: on (off by default until a console run confirms it; always off with RX_VK_PARALLEL above 1)
 bool texture_ds_layouts();
@@ -259,6 +273,10 @@ inline VkImageLayout ds_layout(const Texture* t, VkImageLayout want) { return ds
 void texture_transition_layout(VkCommandBuffer cmd, Texture* tex, VkImageLayout target, bool discard = false);
 /// Full barriers recorded and left out (RX_VK_BARRIER_DEDUPE_OFF=1: none), since the start
 void barrier_stats(int64_t* made, int64_t* left_out);
+/// (TURBO5, GB1) The barriers this thread recorded, those of them that left the GPU's L2 cache alone, and its colour and depth caches too
+void barrier_lean_stats(int64_t* seen, int64_t* no_l2, int64_t* no_rb);
+/// (TURBO5, GB1) The full barriers this thread recorded since the last call, a frame, by what asked for them
+std::string barrier_whys_take(double frames);
 /// (longshot) Set around a draw's sampled-texture lookups (vk_draw.cpp): a new ASTC texture there may wait for a later frame
 /// once this frame's uploads passed their budget (texture_touch). Never for compute: a dispatch may bake what it reads once
 extern thread_local bool upload_defer_ok;
@@ -271,6 +289,28 @@ void note_pass_end(VkCommandBuffer cmd);
 void pass_start_barrier(VkCommandBuffer cmd);
 /// Pass starts with the fragment-stage barrier, since the start
 int64_t pass_barriers_relaxed();
+// ---- (TURBO1 Phase 0c, upstream #4224) Dispatch barrier elision between game dispatches ----
+/// The barrier before a game dispatch: full, or elided when only game dispatches ran since the last full barrier
+/// (RX_VK_DISPATCH_WAIT=1 keeps full barriers; RX_VK_TURBO=1 defaults to elision).
+void dispatch_start_barrier(VkCommandBuffer cmd);
+/// Around the one command that is the game's dispatch: extends an elided-barrier dispatch run.
+struct GameDispatch {
+    const bool run;
+    explicit GameDispatch(VkCommandBuffer cmd);
+    ~GameDispatch();
+};
+/// Ensures dispatch_barrier_owed is cleared on any exit path out of dispatch().
+struct DispatchOwedEnd {
+    ~DispatchOwedEnd();
+};
+/// Around the renderer's 12-byte indirect dispatch grid copy (reads the same args the dispatch reads; no barrier owed).
+struct DispatchArgsRead {
+    const bool owed;
+    DispatchArgsRead();
+    ~DispatchArgsRead();
+};
+/// Left-out dispatch barriers paid back before renderer-internal work, since the start.
+int64_t dispatch_barriers_owed();
 void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded);
 /// (longshot) whether texture_read_texels' walk of r at that row stride (0: the region's own) and its own image stride
 /// stays within avail bytes of the data it is given (overflow-checked: the stride is the game's)

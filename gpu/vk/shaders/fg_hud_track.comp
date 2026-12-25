@@ -11,9 +11,12 @@
 // One shader, its step by pc.mode (vk_framegen.cpp hb_run), each step a dispatch of its own:
 //  0 CLEAR  over err and tab: zeroes
 //  1 INIT   over the cells: lab_a = the cell's index + 1 where >= 6 of its 64 pixels are HUD, else 0
+// 11 INIT   over the pixels, the same (LEAN1): a group of 64 for each cell, a thread a pixel. A thread a cell read its 64 pixels one by one
+//           with the cells beside it doing the same, each read a line of the cache for a pixel: most of this shader's 2.4 ms at 2560x1440
 //  2 PROP   over the cells: from lab_a into lab_b (pc.flip 0) or back (1): the least label among the 3x3, then its root's
 //  3 SLOTS  over the cells: each root (its own label) takes a slot; lab_b at the root = slot + 1
 //  4 CELLS  over the cells: lab_b = the root's slot + 1 for every cell of a piece; the cells listed (tab row 1)
+// 12 MATCH, 13 BEST, in a pipeline of their own (-DHUD_MATCH, LEAN2): modes 5 and 6 with the same sums and the same best move. See there
 //  9 ZERO   over the listed cells: err[NC + 1][slot] += the misfit staying, err[NC][slot] += the samples
 //  5 MATCH  over (move, listed cell): err[move][slot] += the cell's misfit at the move (64ths a sample); a slot whose HUD
 //           already fits staying (under 0.03 a sample: the map, the hearts and buttons still) is left out: the most of it
@@ -45,13 +48,14 @@ const int NX = 67, NY = 25, NC = NX * NY, MAXS = 64, MAXL = 8191, CNT = 8191, TA
 const int EDGE_N = NC + 2 + 49, EDGE_STILL = EDGE_N + 1;   // (HB7)
 const float TH = 2.0 / 255.0;
 const int APART = 2;   // (HB9, a bit of pc.flip)
+const int LEAN = 4;    // (LEAN2, another: COMPACT asks for modes 12 and 13's groups)
 ivec2 grid() { return (pc.size + 7) / 8; }
 ivec2 coarse(int i) { return ivec2(-198 + 6 * (i % NX), -48 + 4 * (i / NX)); }
 bool hud_cur(ivec2 p) {
     const vec3 d = abs(texelFetch(cur, p, 0).rgb - texelFetch(cur_scene, p, 0).rgb);
     return max(d.r, max(d.g, d.b)) > TH;
 }
-// (2026-12-01, HB2: 48.log's video 1, the frame of the user's screenshot (frame 136): "HYRULE CASTLE TOWN" with pieces of its
+// (2026-12-01, HB2: 48.log's video 1, the frame of the user's screenshot (frame 136): "the town's name" with pieces of its
 // letters cut out and a "T" and the E's corner drawn a word away. The title (and the "Saving..." spinner beside it) is one piece:
 // its HUD includes the soft dark plate and glow around the letters, see-through, over the moving, fading scene, so it misfit
 // staying by over 0.03 a sample although its letters stood still, the search found a move along the repeated letters (T, L, E)
@@ -110,7 +114,7 @@ bool icon_cell(ivec2 c) {
     return same >= 6 && 2 * other <= same;
 }
 // (2026-12-03, HB7: 107.log + r2-judder.log, videos 14-27-57 and 18-03-38: the "Fire R2" button prompt at the bottom drawn 2-40 px
-// sideways on made frames, its dark see-through band with it. Over Link's moving sword, shield and the sky the band's pixels
+// sideways on made frames, its dark see-through band with it. Over the hero's moving sword, shield and the sky the band's pixels
 // change with the scene under them, so the prompt misfit "staying" (above HB4's 0.015 a sample) and the search found a move that
 // fit the band better (the band shows the scene, and the scene moved): the composite drew the still prompt part way to it. What
 // cannot follow the scene is the prompt's bright, opaque part: the letters and the button's plate. A sample is bright HUD when it
@@ -172,12 +176,126 @@ uint misfit_coarse(int cell, ivec2 d) {
         }
     return e;
 }
+shared uint cell_hud, cell_same, cell_other;   // (LEAN1: the cell's pixels that are HUD; of them, those icon_cell calls the same and other)
+#ifdef HUD_MATCH
+// (2026-12-25, LEAN2) MATCH and BEST while a piece may be moving, 2.0 to 2.4 ms at 2560x1440 over a town's speech bubbles (fgcost-new.log) and what kept the
+// base under 60 there. MATCH had a thread for each move of each cell, each reading its 16 samples' places in the frame before again, with up to
+// four more around each: 134,000 places a cell, two pictures each, of which 11,016 are different ones (every other pixel, 204 x 54). Now a
+// group has one cell and five rows of its moves: it reads those rows' 204 x 14 places once and does the rest in its own memory, in whole
+// numbers: a misfit m is kept as 7650 m (765 is all of three channels, so a sample's is 10 times its sum of differences; 0.08 is 612, a place
+// off the screen 918 or 7650, one without HUD 3825). BEST went over a slot's 1,675 sums in one thread, one after the other; now 64 do
+const int ROWS = 5, LW = 204, LH = 14;
+shared uint around[LW * LH];   // (rgb, and in the top byte 1: no HUD there, 2: off the screen)
+shared uint of_cell[16];       // (the samples: rgb, and in the top byte 1: a solid HUD pixel; else 0)
+shared uint least, first_of;
+uint around_at(ivec2 q) {
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.size))) return 2u << 24;
+    return hud_prev(q) ? packUnorm4x8(vec4(texelFetch(prev, q, 0).rgb, 0.0)) : 1u << 24;
+}
+uint tap(vec3 own, uint w, uint off_screen) {
+    const vec3 d = abs(own - vec3(float(w & 255u), float(w >> 8 & 255u), float(w >> 16 & 255u)));
+    return w < 1u << 24 ? uint(d.r + d.g + d.b) * 10u : w == 1u << 24 ? 3825u : off_screen;
+}
+void main() {
+    const int li = int(gl_LocalInvocationIndex);
+    if (pc.mode == 12) {
+        const uint mc = min(imageLoad(tab, ivec2(CNT, 4)).r, uint(MAXL));
+        if (gl_WorkGroupID.y >= mc) return;
+        const uint e = imageLoad(tab, ivec2(int(gl_WorkGroupID.y), 4)).r;
+        const int cell = int(e & 0xffffu), slot = int(e >> 16), first = int(gl_WorkGroupID.x) * ROWS;
+        const ivec2 g = grid(), corner = ivec2(cell % g.x, cell / g.x) * 8;
+        if (li < 16) {
+            const ivec2 p = corner + ivec2(li & 3, li >> 2) * 2 + 1;
+            of_cell[li] = all(lessThan(p, pc.size)) && solid_cur(p) ? packUnorm4x8(vec4(texelFetch(cur, p, 0).rgb, 0.0)) | 1u << 24 : 0u;
+        }
+        // (a sample (sx, sy) at the move of column ix, row iy lies at (sx + 199 - 3 ix, sy + 49 - 2 iy) of the 204 x 54 places, which begin at (-199, -49) of the cell)
+        const int top = 48 - 2 * (first + ROWS - 1);   // (of them the first row this group reads)
+        const ivec2 from = corner + ivec2(-199, 2 * top - 49);
+        for (int k = li; k < LW * LH; k += 192) {   // (three at a time: what is asked for together comes together)
+            const int k1 = k + 64, k2 = k + 128;
+            const uint a = around_at(from + 2 * ivec2(k % LW, k / LW));
+            const uint b = k1 < LW * LH ? around_at(from + 2 * ivec2(k1 % LW, k1 / LW)) : 0u;
+            const uint c = k2 < LW * LH ? around_at(from + 2 * ivec2(k2 % LW, k2 / LW)) : 0u;
+            around[k] = a;
+            if (k1 < LW * LH) around[k1] = b;
+            if (k2 < LW * LH) around[k2] = c;
+        }
+        barrier();
+        const uint off_screen = (pc.flip & APART) != 0 ? 918u : 7650u;
+        for (int i = li; i < NX * ROWS; i += 64) {
+            const int ix = i % NX, iy = first + i / NX;
+            uint sum = 0u;
+            for (int s = 0; s < 16; s++) {
+                const uint w = of_cell[s];
+                if (w == 0u) continue;
+                const vec3 own = vec3(float(w & 255u), float(w >> 8 & 255u), float(w >> 16 & 255u));
+                const int at = ((s >> 2) + 49 - 2 * iy - top) * LW + (s & 3) + 199 - 3 * ix;
+                // (misfit_coarse's order: the place itself, then left, right, up, down of it, until one is close)
+                uint m = tap(own, around[at], off_screen);
+                const uint l = tap(own, around[at - 1], off_screen), r = tap(own, around[at + 1], off_screen);
+                const uint u = tap(own, around[at - LW], off_screen), d = tap(own, around[at + LW], off_screen);
+                m = m > 612u ? min(m, l) : m;
+                m = m > 612u ? min(m, r) : m;
+                m = m > 612u ? min(m, u) : m;
+                m = m > 612u ? min(m, d) : m;
+                sum += m * 64u / 7650u;
+            }
+            if (sum != 0u) imageAtomicAdd(err, ivec2(iy * NX + ix, slot), sum);
+        }
+        return;
+    }
+    if (pc.mode == 13) {
+        const int s = int(gl_WorkGroupID.x);
+        if (uint(s) >= min(imageLoad(tab, ivec2(CNT, 0)).r, uint(MAXS))) return;
+        if (li == 0) least = 0xffffffffu, first_of = 0xffffffffu;
+        barrier();
+        const float sn = max(float(imageLoad(err, ivec2(NC, s)).r), 1.0);
+        uint best = 0xffffffffu;
+        int bi = 0;
+        for (int i = li; i < NC; i += 64) {
+            const ivec2 d = coarse(i);
+            const uint v = imageLoad(err, ivec2(i, s)).r + uint(float(abs(d.x) + abs(d.y)) * 0.02 * sn);   // (HB4's)
+            if (v < best) best = v, bi = i;
+        }
+        atomicMin(least, best);
+        barrier();
+        if (best == least) atomicMin(first_of, uint(bi));   // (of equal ones the first, as before)
+        barrier();
+        if (li == 0) {
+            imageStore(tab, ivec2(s, 2), uvec4(first_of));
+            imageStore(tab, ivec2(64 + s, 2), uvec4(imageLoad(err, ivec2(NC + 1, s)).r));
+        }
+    }
+}
+#else
 uint lab_src(ivec2 c) { return pc.flip == 0 ? imageLoad(lab_a, c).r : imageLoad(lab_b, c).r; }
 void main() {
     const ivec2 id = ivec2(gl_GlobalInvocationID.xy), g = grid();
     if (pc.mode == 0) {
         if (id.x < NC + 2 + 49 + 2 && id.y < MAXS) imageStore(err, id, uvec4(0u));   // (HB7: + the two edge counts)
         if (id.x < TABW && id.y < 5) imageStore(tab, id, uvec4(0u));
+        return;
+    }
+    if (pc.mode == 11) {   // (LEAN1: mode 1's answer, and icon_cell's, counted by the cell's 64 threads)
+        const ivec2 c = ivec2(gl_WorkGroupID.xy);
+        if (gl_LocalInvocationIndex == 0u) cell_hud = 0u, cell_same = 0u, cell_other = 0u;
+        barrier();
+        if (all(lessThan(id, pc.size)) && hud_cur(id)) {
+            atomicAdd(cell_hud, 1u);
+            if ((pc.flip & APART) != 0) {
+                const vec3 d = abs(texelFetch(cur, id, 0).rgb - texelFetch(prev, id, 0).rgb);
+                const vec3 s = abs(texelFetch(cur_scene, id, 0).rgb - texelFetch(prev_scene, id, 0).rgb);
+                const float picture = max(d.r, max(d.g, d.b)), scene = max(s.r, max(s.g, s.b));
+                if (picture <= 3.0 / 255.0 && scene > 8.0 / 255.0) atomicAdd(cell_same, 1u);
+                else if (picture > 8.0 / 255.0) atomicAdd(cell_other, 1u);
+            }
+        }
+        barrier();
+        if (gl_LocalInvocationIndex == 0u && all(lessThan(c, g))) {
+            const bool icon = (pc.flip & APART) != 0 && cell_same >= 6u && 2u * cell_other <= cell_same;
+            imageStore(lab_a, c, uvec4(cell_hud >= 6u && !icon ? uint(c.y * g.x + c.x + 1) : 0u));
+            imageStore(lab_b, c, uvec4(0u));
+        }
         return;
     }
     if (pc.mode >= 1 && pc.mode <= 4 && any(greaterThanEqual(id, g))) return;
@@ -284,6 +402,7 @@ void main() {
             ind.cmd[3]  = mc > 0u ? 8u : 0u;                 ind.cmd[4]  = mc > 0u ? 1u : 0u; ind.cmd[5]  = mc > 0u ? 1u : 0u;   // BEST
             ind.cmd[6]  = mc > 0u ? uint((49 + 7) / 8) : 0u; ind.cmd[7]  = gy; ind.cmd[8]  = mc > 0u ? 1u : 0u;   // FINE
             ind.cmd[9]  = mc > 0u ? 8u : 0u;                 ind.cmd[10] = mc > 0u ? 1u : 0u; ind.cmd[11] = mc > 0u ? 1u : 0u;   // PICK
+            if ((pc.flip & LEAN) != 0 && mc > 0u) ind.cmd[0] = 5u, ind.cmd[1] = mc, ind.cmd[3] = 64u;   // (LEAN2: a cell's moves in 5 groups; a group a slot)
         }
         return;
     }
@@ -339,7 +458,7 @@ void main() {
         // (2026-11-30, FS1: a piece of more than 1600 cells, ~5 % of the picture (n is 16 samples a cell), is an overlay over the
         // scene, a fade or the letterbox, not a speech bubble: never moved. In a fade it was the whole picture, and a part of it
         // carried at "its" move drew fragments over the black)
-        // (HB3: lowered n >= 40 -> 16 so small floating rupee/item pickups over Link also track smoothly at 60 fps)
+        // (HB3: lowered n >= 40 -> 16 so small floating coin/item pickups over the hero also track smoothly at 60 fps)
         // (HB4: e0 >= 0.015 for bubbles/pickups catches slow 2-5 px drifts; stricter gate for large moves > 24 px kills backwards snaps)
         const uint scells = imageLoad(tab, ivec2(64 + s, 0)).r;
         const float e0_min = n < 8000.0 ? 0.015 : 0.03;
@@ -354,3 +473,4 @@ void main() {
         }
     }
 }
+#endif

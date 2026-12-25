@@ -775,7 +775,7 @@ static void au_opened(HWAVEOUT w) {
 /* (longshot) The channels of a mix format that are 5.1 speakers: its channel count when its mask names a centre and a
    pair behind or beside the player (5.1 back or side, 7.1), else 2. A device with more channels than speakers (an
    audio interface's outputs, a Scarlett's 8 with mask 0; quad without a centre; no mask at all) was counted by its
-   channels: the game mixed 5.1, and what it puts in the centre (voices, the ocarina, Link's own sounds) and behind went
+   channels: the game mixed 5.1, and what it puts in the centre (voices, the flute, the hero's own sounds) and behind went
    to outputs nothing listens to, silent (issue 2182). As stereo, the game's own mix down keeps every sound. */
 static int au_layout_channels(int channels, int extensible, unsigned long mask) {
     if (channels <= 2 || !extensible) return 2;
@@ -1247,7 +1247,7 @@ static void output_frame(const int16_t *pcm) {
    taken until the update applies the release, so the indices hold for the queue's life.
    The other way too: the wave buffers the mixer finishes reach the game at the next update (GetReleasedWaveBuffer
    returns them, GetWaveBufferCount stops counting them), as the console's renderer reports them. Seen as the mixer
-   finished them, a pass over the voices could find the first ones full and a later one a buffer short: Ocarina's sound
+   finished them, a pass over the voices could find the first ones full and a later one a buffer short: flute's sound
    thread feeds its six speaker voices that way, appended the short one an extra buffer, then one more each pass, until
    the queue was full and that speaker went silent for good (a run in five or so).
    HOS_AUDIO_IMMEDIATE=1: every change applied as it comes (as before). */

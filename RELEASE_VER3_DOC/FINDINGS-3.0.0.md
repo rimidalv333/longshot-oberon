@@ -5,13 +5,13 @@ Short version of what we learned getting 3.0.0 out. The details are in the other
 **Frame generation**
 - FSR 3.1 frame interpolation on the HUD-less 3D, with the HUD laid over whole, is what ships: a locked 30 shown at a
   steady 60 (97% of frames 12–17 ms apart in the test runs). Anything it moves needs motion of its own; what has none
-  (see-through particles: Poe souls, Navi's halo, sparkles) can ghost. That's the remaining limit, not a bug to toggle.
-- Effects as HUD (`RX_VK_FG_FX=1`) works in principle but costs too much per frame with a Poe on screen. Off.
+  (see-through particles: ghost souls, the guide's halo, sparkles) can ghost. That's the remaining limit, not a bug to toggle.
+- Effects as HUD (`RX_VK_FG_FX=1`) works in principle but costs too much per frame with a ghost on screen. Off.
 - The R2 / Shoot Arrow prompt shudder was the HUD tracker listing only 2,047 HUD cells: the prompt's letters were left
   out and the tracker judged it by its see-through band. Fixed (8,191 cells + a "bright part stands still" rule).
 - Two blind fixes for it didn't work before a log of the tracker's own numbers (`RX_VK_FG_HUDTRACK_LOG=1`) showed the cause.
   Measure first.
-- Crawlspace smear: the 2.x guards stay. A narrower guard fixed the far room and broke the Poe; reverted.
+- Crawlspace smear: the 2.x guards stay. A narrower guard fixed the far room and broke the ghost; reverted.
 - Low latency pacing (`RX_VK_FG_LOWLAT`) is on in the code, but the profiles ship 0 (steadier).
 
 **A smoothed 30**

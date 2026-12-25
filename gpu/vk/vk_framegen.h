@@ -6,6 +6,19 @@
 namespace mkwvk {
 
 bool framegen_on();
+/// (2026-12-24, FG120) Made frames between the game's 60: the screen has 120 refreshes (vk_main.cpp display_refresh_mhz). And RX_VK_FG120_TEST: 1 or 2, the
+/// same tried on a 60 Hz screen, which is given the made frames alone, or the game's own alone
+bool framegen_fast();
+bool framegen_slow();   // (framegen_on, and not that: the game's 30 to 60)
+void framegen_frame();   // (once a frame, vk_replay.cpp log_frame_stats: is there a refresh for a made frame at all)
+bool framegen_idle();    // (there is none)
+int framegen_120_test();
+/// (2026-12-25, LEAN1) RX_VK_FG_LEAN=0: the passes of our own around a made frame (the guide of Lossless Scaling's, the HUD's pieces, the fade's fit) as they
+/// were. On: the same results, the pictures read by neighbours side by side (shaders/fg_guide.comp says why it matters)
+bool framegen_lean();
+/// (2026-12-25, FGP1) A made frame's GPU time by its parts, where the compute queue makes it: a timestamp at the end of part `which` (0 the maker's own passes, 1 the
+/// guide, 2 the fades' fit, 3 the HUD's pieces), logged every 600 made frames beside the whole. vk_replay.cpp
+void fg_async_mark(VkCommandBuffer cmd, int which);
 /// (HUD1) A gameplay upscale's picture, just written, before the game draws its HUD into it (vk_draw.cpp, whichever drew the
 /// upscale): copied for frame interpolation's HUD-less frames while RX_VK_FG_HUD asks for them
 struct Texture;

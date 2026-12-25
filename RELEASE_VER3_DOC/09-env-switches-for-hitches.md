@@ -9,7 +9,7 @@ All of these are in the profiles at their tested values. For anyone tuning furth
 | `RX_VK_UPLOAD_BUDGET_MS` | 16 | texture work a frame may take; the rest waits | slower pop-in; under ~8 textures lag on fast turns |
 | `RX_VK_TEX_SKIP_MB` | 64 | from what size very large textures lose their top detail level | lower = less work and memory, blurrier big textures up close |
 | `RX_VK_CUBEMAP_EVERY` | 6 | the reflection cube redrawn on every Nth turn | reflections update slower; 8 is the most worth it, 12 is ~5 s between updates |
-| `RX_VK_PIPE_WAIT_MS` | 6 | how long a frame may wait for a pipeline that isn't ready | 0: no stalls, but one-frame pop-outs and black flashes (seen at 0: King Zora cyan, flash.log); 2–3 the middle |
+| `RX_VK_PIPE_WAIT_MS` | 6 | how long a frame may wait for a pipeline that isn't ready | 0: no stalls, but one-frame pop-outs and black flashes (seen at 0: the water king cyan, flash.log); 2–3 the middle |
 | `HOS_MENU_QUICK_MS` | 30 | how long the L1/R1 quick menu still counts as open | lower = shorter slow moment after it (20 the least) |
 | `HOS_MENU_60` | 1 / 0 | menus at the game's 60 | 0: no change of rate around menus, but menus at 30 |
 | `RX_VK_SHADOW_MAP_SIZE` | 75 | static shadow map size: **only 50, 75 or 100** | 50 frees ~90 MB more, shadows of grass and branches go blocky |

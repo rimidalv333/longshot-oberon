@@ -1,4 +1,4 @@
-/* (EvilOOT, 11-06) Stand-ins for the WebGPU renderer (gpu/render, its functions once renamed wgr_*), which is built no
+/* (EvilO, 11-06) Stand-ins for the WebGPU renderer (gpu/render, its functions once renamed wgr_*), which is built no
    more: the Vulkan back end in longshot_vk.dll is the only renderer (host/rx_backend.c). host/rx_backend.c and nn_hid.c
    still name these functions, and the Windows executable is linked with them, as the Linux one is with
    host/posix/linux_stubs.c. None of the wgr_* calls is made while the Vulkan back end runs; wgr_start fails, so a

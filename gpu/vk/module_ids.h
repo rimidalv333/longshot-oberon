@@ -28,23 +28,30 @@ public:
         path_ = path, stamp_ = stamp;
         std::memcpy(uuid_, uuid, 16);
         ids_.clear(), pending_.clear(), fresh_ = true;
-        FILE* f = fopen(path.c_str(), "rb");
-        if (!f) return;
-        uint8_t head[kHead];
-        if (fread(head, 1, kHead, f) == kHead && !std::memcmp(head, kMagic, 8) && !std::memcmp(head + 8, &stamp, 8) &&
-            !std::memcmp(head + 16, uuid, 16)) {
-            fresh_ = false;
-            uint8_t e[kEntry];
-            while (fread(e, 1, kEntry, f) == kEntry) {
-                Entry k;
-                Id id;
-                std::memcpy(&k.key, e, 8), std::memcpy(&k.variant, e + 8, 8), std::memcpy(&id.n, e + 16, 4);
-                if (!id.n || id.n > kMost) break;   // (not an entry: nothing after it is trusted)
-                std::memcpy(id.bytes, e + 20, kMost);
-                ids_[k] = id;
+        if (FILE* f = fopen(path.c_str(), "rb")) {
+            uint8_t head[kHead];
+            if (fread(head, 1, kHead, f) == kHead && !std::memcmp(head, kMagic, 8) && !std::memcmp(head + 8, &stamp, 8) &&
+                !std::memcmp(head + 16, uuid, 16)) {
+                fresh_ = false;
+                uint8_t e[kEntry];
+                size_t got = 0;
+                while ((got = fread(e, 1, kEntry, f)) == kEntry) {
+                    Entry k;
+                    Id id;
+                    std::memcpy(&k.key, e, 8), std::memcpy(&k.variant, e + 8, 8), std::memcpy(&id.n, e + 16, 4);
+                    if (!id.n || id.n > kMost) break;   // (not an entry: nothing after it is trusted)
+                    std::memcpy(id.bytes, e + 20, kMost);
+                    ids_[k] = id;
+                }
+                if (got) {   // (MI1: cut short inside an entry, or not one: what is added behind that would not read. Begun again with what did)
+                    fresh_ = true;
+                    for (const auto& known : ids_) pending_.push_back(known);
+                }
             }
+            fclose(f);
         }
-        fclose(f);
+        if (file_) fclose(file_);
+        file_ = fopen(path.c_str(), fresh_ ? "wb" : "ab");
     }
     bool find(uint64_t key, uint64_t variant, Id* out) const {
         std::lock_guard lk(mu_);
@@ -76,27 +83,30 @@ public:
         std::lock_guard lk(mu_);
         return !pending_.empty();
     }
-    /// What was learned since the last flush, appended (the file begun again when it was another's). False: it did not write
-    bool flush() {
+    /// (2026-12-24, TURBO11.1 / MI1) What was learned since the last call, given to add(file, bytes, n) in the file's order, its head first where it is begun: for the
+    /// thread that writes play's notes (note_writer.h). add is called under this lock, so that two that learn at once cannot change places, and only hands over.
+    /// Before, every load that learned an identifier wrote it itself, under this lock: on the console a write into the title's folder takes from tens of ms to most
+    /// of a second, and the drawing thread's look-ups waited here meanwhile. A session with every identifier to be learned (the first after a preparation) froze
+    /// again and again
+    template <class Add>
+    void hand(Add&& add) {
         std::lock_guard lk(mu_);
-        if (pending_.empty() || path_.empty()) return true;
-        FILE* f = fopen(path_.c_str(), fresh_ ? "wb" : "ab");
-        if (!f) return false;
-        bool ok = true;
+        if (pending_.empty() || !file_) return;
+        std::string bytes;
+        bytes.reserve(kHead + pending_.size() * kEntry);
         if (fresh_) {
             uint8_t head[kHead];
             std::memcpy(head, kMagic, 8), std::memcpy(head + 8, &stamp_, 8), std::memcpy(head + 16, uuid_, 16);
-            ok = fwrite(head, 1, kHead, f) == kHead;
+            bytes.append(reinterpret_cast<const char*>(head), kHead), fresh_ = false;
         }
         for (const auto& [k, id] : pending_) {
             uint8_t e[kEntry];
             std::memcpy(e, &k.key, 8), std::memcpy(e + 8, &k.variant, 8), std::memcpy(e + 16, &id.n, 4);
             std::memcpy(e + 20, id.bytes, kMost);
-            ok = ok && fwrite(e, 1, kEntry, f) == kEntry;
+            bytes.append(reinterpret_cast<const char*>(e), kEntry);
         }
-        ok = fclose(f) == 0 && ok;
-        if (ok) pending_.clear(), fresh_ = false;
-        return ok;
+        pending_.clear();
+        add(file_, bytes.data(), bytes.size());
     }
 
 private:
@@ -113,7 +123,8 @@ private:
     std::string path_;
     uint64_t stamp_ = 0;
     uint8_t uuid_[16]{};
-    bool fresh_ = true;   // (no file of this stamp and driver yet: the next flush begins one)
+    bool fresh_ = true;   // (no file of this stamp and driver yet: the next hand-over begins one)
+    FILE* file_ = nullptr;   // (stays open: MI1)
     std::unordered_map<Entry, Id, Hash> ids_;
     std::vector<std::pair<Entry, Id>> pending_;
 };

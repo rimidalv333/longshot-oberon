@@ -1,7 +1,7 @@
-// A temporal upscaler in place of OoT's gameplay upscale network (vk_temporal.cpp): the frame chain any such upscaler
+// A temporal upscaler in place of the game's gameplay upscale network (vk_temporal.cpp): the frame chain any such upscaler
 // needs, and the engines that draw with it. The chain finds the scene's camera and depth, makes the inputs at the render
 // size (the colour as the network samples it, the depth, motion vectors with the skinned draws' own), keeps the camera
-// jitter's state for the host (nx2/oot_jitter.py) and writes the engine's picture into the network's output. An engine
+// jitter's state for the host (recomp/game_jitter.py) and writes the engine's picture into the network's output. An engine
 // (NVIDIA DLSS: vk_dlss.cpp; AMD FSR 4: vk_fsr4.cpp) only turns those inputs into the picture.
 #pragma once
 
@@ -37,13 +37,14 @@ int temporal_render_share();
 
 /// A draw into a scene-sized target (colour target 0 and the depth target), with the vertex stage's uniform buffer 3 at
 /// `camera` (its size): the camera of the frame, when that buffer holds one
+bool temporal_camera_forward(float out[3], uint64_t* frame);   // (TURBO8, FL1)
 void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
                               uint64_t camera_size);
 /// Whether a target of width x height can be the scene the gameplay upscale takes (1 to 3 times smaller than its output, as
 /// last seen; dlss_checks.h scene_size_fits): the camera, the actor motion and RX_VK_DLSS_TRACE take only those
 bool temporal_scene_size(uint32_t width, uint32_t height);
 /// A skinned draw into a scene-sized target (vk_draw.cpp finds them by their vertex layout): what the motion needs to draw
-/// it again with this frame's bones and the frame before's (actor motion: Link, the others, what moves by itself)
+/// it again with this frame's bones and the frame before's (actor motion: the hero, the others, what moves by itself)
 struct SkinnedDraw {
     const Texture* depth = nullptr;   // (its depth target: only the scene's are taken)
     uint64_t vbuf = 0, vsize = 0;     // (vertex stream 0)
@@ -57,16 +58,20 @@ struct SkinnedDraw {
     uint64_t bones = 0, bones_size = 0;   // (the palette: 3 x 4 row-major matrices, model space to the camera's world)
     uint64_t object = 0, object_size = 0; // (the object's buffer: its origin at 0x40)
     uint64_t program = 0;
-    bool blended = false;                 // (2026-12-07, G10: alpha-blended skinned draw, e.g. faded Link in crawlspaces)
+    bool blended = false;                 // (2026-12-07, G10: alpha-blended skinned draw, e.g. faded hero in crawlspaces)
 };
 void temporal_note_skinned_draw(const SkinnedDraw& k);
 /// (2026-12-02, ACT6) A 0-bone rigid indexed triangle draw into a scene-sized target (held rocks/pots, crates, doors,
 /// moving platforms): tracked separately from s.skins, static scenery filtered out bit-for-bit on the CPU, and only
 /// moving rigid objects emit actor motion draws with dlss_actor::kRigid.
 void temporal_note_rigid_draw(const SkinnedDraw& k);
+/// (TURBO5, AN1) What those two left to their own thread is done when this returns: before the upscale, and before a submission counts as
+/// recorded (the game may write over what the notes read after that)
+void temporal_notes_finish();
+bool temporal_notes_threaded();   // (whether they are left to it at all)
 
-/// (2026-12-07, G1/G11, RX_VK_DLSS_PARTICLES=1) An nn::vfx (c13+c14) particle draw into the scene target (Poe souls,
-/// Navi halo, torch flames, falling leaves). Tracked by (program, pidx, spawn_time) and stamped into motion + depth.
+/// (2026-12-07, G1/G11, RX_VK_DLSS_PARTICLES=1) An nn::vfx (c13+c14) particle draw into the scene target (ghost souls,
+/// the guide halo, torch flames, falling leaves). Tracked by (program, pidx, spawn_time) and stamped into motion + depth.
 struct PtclDraw {
     const Texture* depth = nullptr;
     uint64_t program = 0;
@@ -75,14 +80,14 @@ struct PtclDraw {
     uint64_t ssbo2 = 0, ssbo2_size = 0;
     int instances = 0;
     bool additive = false;
-    bool use_ssbo_mat = false;   // (2026-12-07, G1/G11: FOLLOW_TYPE_NONE shaders (cb=0xe001, e.g. Poe souls) use ssbo1+0x10..0x3F)
+    bool use_ssbo_mat = false;   // (2026-12-07, G1/G11: FOLLOW_TYPE_NONE shaders (cb=0xe001, e.g. Ghost souls) use ssbo1+0x10..0x3F)
 };
 void temporal_note_ptcl_draw(const PtclDraw& pd);
 /// Snapshots scene color once per frame before the first nn::vfx particle draw so ptcl_motion.comp stamps ONLY
-/// pixels visibly modified by particles (delta = |post - pre|), preventing any halo/blob smear over Link or scenery.
+/// pixels visibly modified by particles (delta = |post - pre|), preventing any halo/blob smear over the hero or scenery.
 void temporal_ptcl_before(VkCommandBuffer cmd, Texture* color0, uint32_t level, uint32_t layer, void (*end_pass_fn)(VkCommandBuffer));
 
-/// (2026-12-03, LENS_FG1) Snapshots the scene target immediately before and after OoT's Lens of Truth eye pass
+/// (2026-12-03, LENS_FG1) Snapshots the scene target immediately before and after the game's magic lens eye pass
 /// (0xd547af983903a518) so temporal_upscale can stamp zero motion and near-plane depth on the purple eye ring &
 /// bright sparkles (fixing both upscaler shimmer and FSR 3.1 FG jumping/double-ring ghosts). Zero cost when unequipped.
 bool temporal_lens_wanted();
@@ -119,7 +124,7 @@ void temporal_reset_failure();
 /// ("; DLSS: jitter ..., actor motion ..., its images ... MB") and temporal_mode(); else 0 and b left alone
 int temporal_status(char* b, size_t n);
 
-/// The scene's width (axis 0) or height (1) for the host's camera jitter (nx2/oot_jitter.py, HOS_OPT_DLSS_JITTER_W and _H):
+/// The scene's width (axis 0) or height (1) for the host's camera jitter (recomp/game_jitter.py, HOS_OPT_DLSS_JITTER_W and _H):
 /// 0 when there is to be none (no engine drawing, RX_VK_DLSS_JITTER=0, or RX_VK_FSR_JITTER=0 with FSR 3.1 on the chain). Axis 2: the jitter sequence's length for the
 /// engine's scale (dlss_jitter_phases, HOS_OPT_DLSS_JITTER_PHASES)
 uint32_t temporal_jitter_size(int axis);

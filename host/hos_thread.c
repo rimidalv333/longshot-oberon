@@ -126,7 +126,7 @@ int hos_cores(void) {
     static int n;
     if (!n) {
         const char *e = getenv("HOS_CORES");
-        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : 6;   /* (mkw-recomp: a NS2 application's six) */
+        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : 6;   /* (mkw-recomp: a console application's six) */
         if (!e && hos_game_cores()) n = hos_game_cores();   /* (totk_cores.c: the game set up for more cores) */
     }
     return n;
@@ -623,7 +623,7 @@ void hos_thread_start(HosThread *t) {
     if (t->started) return;
     t->started = 1;
 #ifdef __PROSPERO__
-    /* (2026-11-30, NP1) The game's online library (nn::npln: Nintendo's network services, built into the game) has no network here:
+    /* (2026-11-30, NP1) The game's online library (nn::npln: the console's network services, built into the game) has no network here:
        every nifm and socket call is a stub. Its workers still ran: each launch one of them waited 10 s on a mutex another held
        (declogs/9.log), and about one start in four ended in a SIGSEGV on nn.npln.Worker or nn.npln.Callback, in nn::os::LockMutex
        on a MutexType that was never set up (a pointer of 0x1000000008). Its threads are not started now: marked started, with no
@@ -652,7 +652,7 @@ void hos_thread_start(HosThread *t) {
 void hos_thread_join(HosThread *t) {
     if (!t->handle) return;
     const int away = hos_vcore_away();
-    /* (EvilOOT, 11-07: a freeze after Load, one thread joining another for good: a join of over 10 s says who joins whom, once) */
+    /* (EvilO, 11-07: a freeze after Load, one thread joining another for good: a join of over 10 s says who joins whom, once) */
     if (WaitForSingleObject(t->handle, 10000) == WAIT_TIMEOUT) {
         HosThread *self = hos_self();
         hos_log("thread %s: joining %s for 10 s", self ? hos_thread_name(self) : "?", t->name);
@@ -671,7 +671,7 @@ void hos_thread_destroy(HosThread *t) {
     free(t);
 }
 
-/* The frame's serial threads: OoT's game thread (sead::MainThread, the boot thread's MainThread before the game names
+/* The frame's serial threads: the game's game thread (sead::MainThread, the boot thread's MainThread before the game names
    it) and its Presentation Thread. A frame waits on each in turn, so a wait of theirs that ends late ends the frame late;
    the host keeps their short waits short (sleep_ns's pollers, the spin before a wait sleeps: hos_spin_ns). By name, as
    the game names them: kept in the thread's record when it is named, not read from the name while it may change. */
@@ -697,9 +697,9 @@ static int process_threads(void) {
    calling thread: HOS_SPIN_US (20 us) on the frame's serial threads, HOS_SPIN_OTHER_US (5 us, never more than HOS_SPIN_US)
    on the others, where there are more than SHORT_SLEEP_TIMER_THREADS processors. With 6 or fewer (or not known), every
    thread keeps HOS_SPIN_US unless HOS_SPIN_OTHER_US is set: there the short spin saved no CPU and cost 1.6 % fps (6 pairs,
-   Hyrule, 6 of 16 processors), as a 24-thread run with only 2 pollers did (1.7 %). A sleeper runs again 6.6-8.4 us after its signal (HOS_WAKE_LAT, Hyrule), so a spin much longer than that
-   mostly burns its thread's time: 90 % of the spin's 15 % of a core in Hyrule was on the job workers and the actor
-   executors. 5 us for every thread cut the process's CPU a frame 3.3 % at the same fps (6 pairs, Hyrule, 16 threads); the
+   the open field, 6 of 16 processors), as a 24-thread run with only 2 pollers did (1.7 %). A sleeper runs again 6.6-8.4 us after its signal (HOS_WAKE_LAT, the open field), so a spin much longer than that
+   mostly burns its thread's time: 90 % of the spin's 15 % of a core in the open field was on the job workers and the actor
+   executors. 5 us for every thread cut the process's CPU a frame 3.3 % at the same fps (6 pairs, the open field, 16 threads); the
    serial threads keep 20 us, as their wait ends are on the frame's path. HOS_SPIN_OTHER_US=20: as before, one spin for all;
    HOS_SPIN_US=0: no spin. */
 int64_t hos_spin_ns(void) {
@@ -758,7 +758,7 @@ static const NameSpec *match_name_spec(const NameSpec *s, int n, const char *nam
    it ran ~1.7x slower than alone. Only on machines with 8+ logical processors; HOS_RESERVE_CORE=0: none.
    (longshot) On a CPU with cores of more than one kind, the last core of the fastest kind: the last core of all is an
    efficiency core on Intel's hybrid CPUs (an i7-12700K's logical processors 16-19), the slowest place for the replay
-   (an i7-13700K's Kokiri Forest: 48.7 fps with it there, 60 on a performance core). EfficiencyClass is higher the faster
+   (an i7-13700K's first forest: 48.7 fps with it there, 60 on a performance core). EfficiencyClass is higher the faster
    the core, and the same for every core of a CPU of one kind (the last core, as before). Only with 4+ cores of the
    fastest kind (8+ logical processors always have them on a CPU of one kind): a laptop's 2 performance cores and 8
    efficiency ones (i5-1235U) would keep one of the two from the game; then none is kept. The calling thread's
@@ -767,7 +767,7 @@ static const NameSpec *match_name_spec(const NameSpec *s, int n, const char *nam
 /* (longshot) The cores that share the largest L3, on a CPU whose cores do not all share one of the same size: AMD's X3D CPUs
    with two CCDs (7900X3D, 7950X3D, 9900X3D, 9950X3D) have the 3D V-Cache on one CCD only (96 MB against 32 MB). Windows
    moves a game there only when its Game Bar knows the program as a game; this one it does not know, so its threads ran on
-   both, and the replay's reserved core (the last one) is on the CCD without the cache. On a 9950X3D (SMT off), Castle Town's
+   both, and the replay's reserved core (the last one) is on the CCD without the cache. On a 9950X3D (SMT off), the town's
    market (2,300 draws): the replay 11.5-12.3 ms a frame and 57-58 fps as it was (the slowest two seconds 54), 10.1-10.5 ms and
    59.9 fps (58.7) with the game's threads kept to the first CCD. So they are kept to those cores. 0 for none: one L3 for all, L3s
    of one size (a 7950X, both CCDs alike), L3s that do not all share as many logical processors (a hybrid CPU's two kinds of
@@ -1136,10 +1136,10 @@ void hos_thread_pin(void *h, const char *name) {
     if ((p = match_name_spec(prios, nprios, name)) && p->value >= -2 && p->value <= 2)
         SetThreadPriority(h, levels[p->value + 2]);
     else if (strstr(name, "OptimizeChange") && !env_on("HOS_OCB_NORMAL")) {
-        /* (OoT's OptimizeChangeBank (guest priority 27, a background thread) walks every placed object of the
-           area by name, again and again (Kokiri: ~344 names, ~250k lookups a second). On the console it only gets the
+        /* (the game's OptimizeChangeBank (guest priority 27, a background thread) walks every placed object of the
+           area by name, again and again (the first forest: ~344 names, ~250k lookups a second). On the console it only gets the
            time nothing more important wants; at the host's normal priority it took the renderer's and the driver's
-           cores and the frame waited (Kokiri, RX 6600 + 5600G: 17-20 fps; lowest: 21-28). HOS_OCB_NORMAL=1: as before) */
+           cores and the frame waited (the first forest, RX 6600 + 5600G: 17-20 fps; lowest: 21-28). HOS_OCB_NORMAL=1: as before) */
         SetThreadPriority(h, THREAD_PRIORITY_LOWEST);
     }
 }
@@ -1168,12 +1168,12 @@ static void sleep_ns(int64_t ns, int guest);
    asked: the value of HOS_SHORT_SLEEP_TIMER, NULL when it is not set; set, it is read by env_on's rule (on: the timer for
    all, 2; off: yielding for all, 0). threads: the logical processors this process may run on, 0 when not known. Not set:
    1 with SHORT_SLEEP_TIMER_THREADS of them or fewer, which is no more than the game's six cores, else 0.
-   OoT's idle job workers sleep 20 us and look again, about 7,600 times a second, and a yielding loop keeps a processor
+   The game's idle job workers sleep 20 us and look again, about 7,600 times a second, and a yielding loop keeps a processor
    busy for each: with so few processors that is time the frame's threads need. Measured with the game held to part of a
-   5700X3D: on 4 threads Hyrule Field went from 47 to 51 fps and lost its long frames (over 250 ms in 2 of 4 runs
-   yielding, in none with the timer), Kokiri's worst frame went from 53-422 ms to 30 ms; on 6 the frame rate stayed and a
+   5700X3D: on 4 threads the open field went from 47 to 51 fps and lost its long frames (over 250 ms in 2 of 4 runs
+   yielding, in none with the timer), the first forest's worst frame went from 53-422 ms to 30 ms; on 6 the frame rate stayed and a
    frame's CPU time fell 9 %. On 8 threads and more yielding stays: with the timer for all sleeps there were no long
-   frames either way and Kokiri lost 0.2 fps under its cap, and the timer made TOTK's 20 us waits for its job workers 25x
+   frames either way and the first forest lost 0.2 fps under its cap, and the timer made TOTK's 20 us waits for its job workers 25x
    longer, ~2000 a second on the frame's critical path. */
 static int hos_short_sleep_timer(const char *asked, int threads) {
     if (asked) return env_value_off(asked) ? 0 : 2;
@@ -1181,7 +1181,7 @@ static int hos_short_sleep_timer(const char *asked, int threads) {
 }
 /* Where the game's short sleeps yield (more than SHORT_SLEEP_TIMER_THREADS processors), at most this many of its
    threads yield through one at the same time; the game's next short sleep then waits on the timer until one is back.
-   OoT's idle job workers all poll their queues in 20 us steps: the first few notice new work within ~20 us, the rest
+   The game's idle job workers all poll their queues in 20 us steps: the first few notice new work within ~20 us, the rest
    stop keeping a processor busy each (as Go's scheduler keeps at most half of its idle threads looking for work, and
    RPCS3 yields below its host quantum only on CPUs with few threads). The frame's serial threads (hos_thread_serial:
    the game thread's wait for its own batch of jobs) and the host's sleeps always yield and are not counted.
@@ -1245,7 +1245,7 @@ static void sleep_ns(int64_t ns, int guest) {
         int how = hos_short_sleep_timer(getenv("HOS_SHORT_SLEEP_TIMER"), threads);
 #if !defined(_WIN32)
         /* (longshot) Linux: the game's own sleeps wait on the timer whatever the processors, the host's still yield (1).
-           With #2602, OoT's five idle job workers and sead::MainThread yielded 3.3-3.6 ms a frame each in Hyrule Field
+           With #2602, the game's five idle job workers and sead::MainThread yielded 3.3-3.6 ms a frame each in the open field
            (RTX 3090, 7900X, 24 threads), ~9 ms of CPU a frame in all, while one of them waited on a GPU readback. With
            the timer for all sleeps the frame's CPU fell 44.8 -> 35.4 ms at the same median frame (11.30 / 11.32 ms).
            The job workers are not on the frame's critical path there (HOS_CHAIN), so their ~0.5 ms later wake costs
@@ -1298,7 +1298,7 @@ static void sleep_ns(int64_t ns, int guest) {
 /* ---- nn::os threads -------------------------------------------------------------------------------------- */
 static HosThread *thread_arg(Ctx *c, uint64_t tt) {
     /* (the calling thread's own ThreadType, the usual case: GetThreadPriority(GetCurrentThread()) ~2,400 times a frame in
-       Hyrule from the navigation workers: its record, without the scan of every thread under threads_lock; the SDK reads
+       the open field from the navigation workers: its record, without the scan of every thread under threads_lock; the SDK reads
        the priority from the ThreadType itself) */
     if (cur && cur->guest_tt == tt) return cur;
     HosThread *t = hos_thread_of(tt);
@@ -1314,7 +1314,7 @@ HLE(_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi) {
 }
 
 /* nn::os::CreateThread(ThreadType*, void (*)(void*), void* arg, void* stack, unsigned long size, int prio,
-   int idealCore) (longshot: OoT's Porter thread pool uses this overload; left to the guest SDK it reached
+   int idealCore) (longshot: the game's Porter thread pool uses this overload; left to the guest SDK it reached
    ThreadManagerImplByHorizon::MapAliasStack, which needs svcMapMemory, and aborted) */
 HLE(_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mii) {
     HOS_TRACE_CALL("CreateThread");
@@ -1367,7 +1367,7 @@ HLE(_ZN2nn2os19GetCurrentStackInfoEPmS1_) {
 }
 
 /* (longshot #1663, d10b62b3) nn::os::YieldThread gives up the virtual core only, not the processor (HOS_OS_YIELD=1: SwitchToThread
-   as well, as before). OoT yields after every job and actor callback. On a PC of 4 cores in Castle Town's market the job
+   as well, as before). The game yields after every job and actor callback. On a PC of 4 cores in the town's market the job
    threads spent about as long inside SwitchToThread as running. hos_vcore_yield already hands the virtual core to a
    waiting game thread of better or equal priority, which is what the game's yield asks for; the OS still moves threads
    between processors at the end of their time slices. (base PS5: SwitchToThread is sched_yield, a syscall; klog49 had
@@ -1427,7 +1427,7 @@ void hos_sleep_logged(int64_t ns, uint64_t lr) {
     ReleaseSRWLockExclusive(&lk);
 }
 
-/* (longshot) OoT's present waits for its frame's GPU work by polling an NVN event, sleeping ~1.6 ms between looks
+/* (longshot) the game's present waits for its frame's GPU work by polling an NVN event, sleeping ~1.6 ms between looks
    (0x80590500: `while (nvnEventGetValue(e) != 1) SleepThread(...)`, ~3.5 sleeps a frame, 2 ms each on Windows): the
    frame noticed the GPU's signal late, ~7 ms of the 25 ms frame asleep on its critical path. The GPU writes the event
    into guest memory itself, so the sleep looks at it between yields (its virtual core given up) and ends once it is
@@ -1445,7 +1445,7 @@ static int present_poll(Ctx *c, int64_t ns) {
         const char *n = hos_hostcall_name(fp);
         if (!n || strcmp(n, "nvnEventGetValue")) { fn_bad = fp; return 0; }
         fn_ok = fp;
-        hos_log("sleep: OoT's present poll looks at its event between yields (HOS_PRESENT_POLL)");
+        hos_log("sleep: the game's present poll looks at its event between yields (HOS_PRESENT_POLL)");
     }
     int hos_nvn_event_value(uint64_t guest_event, uint32_t *v);
     const uint64_t ev = c->x[23] + (uint64_t)G32(c->x[22] + 0x164) * 64;
@@ -1461,9 +1461,9 @@ static int present_poll(Ctx *c, int64_t ns) {
     if (away) hos_vcore_back();
     return 1;
 }
-/* (longshot) The FPS counter's Breakdown (gpu/vk/vk_fps.cpp, through MkwVkHost slept_ns): the time slept in OoT's present poll
+/* (longshot) The FPS counter's Breakdown (gpu/vk/vk_fps.cpp, through MkwVkHost slept_ns): the time slept in the game's present poll
    (0x80590520 above: waiting for its frame's GPU work) and in the window's acquire (host/nn_vi.c: the frame pacing), whichever
-   thread they are on (OoT simulates on its main thread and records on its presentation thread, which waits for it), and each
+   thread they are on (the game simulates on its main thread and records on its presentation thread, which waits for it), and each
    thread's other guest sleeps. A clock read before and after a sleep, only while the Breakdown shows (hos_fps_timing, set by the
    back end through MkwVkHost fps_timing): off, a load of that flag */
 volatile int hos_fps_timing;
@@ -1478,13 +1478,13 @@ static void slept_since(uint64_t lr, int64_t t0) {
 HLE(_ZN2nn2os11SleepThreadENS_8TimeSpanE) {
     const int64_t t0 = hos_fps_timing ? hos_now_ns() : 0;
     if (present_poll(c, (int64_t)ARG(0))) { slept_since(c->x[30], t0); return; }
-    if (c->x[30] == 0x80590520 && env_on("HOS_SLEEP_LOG")) {   /* (longshot, diagnostic: OoT's present poll) */
+    if (c->x[30] == 0x80590520 && env_on("HOS_SLEEP_LOG")) {   /* (longshot, diagnostic: the game's present poll) */
         static int logged;
         if (logged++ < 3) {
             const char *hos_hostcall_name(uint64_t addr);
             const uint64_t fp = G64(c->x[24]), sync = c->x[23] + (uint64_t)G32(c->x[22] + 0x164) * 64;
             const char *n = hos_hostcall_name(fp);
-            hos_log("sleep: OoT's present poll: fn %#llx (%s), arg %#llx, sleep %lld ns", (unsigned long long)fp,
+            hos_log("sleep: the game's present poll: fn %#llx (%s), arg %#llx, sleep %lld ns", (unsigned long long)fp,
                     n ? n : "guest code", (unsigned long long)sync, (long long)ARG(0));
         }
     }
@@ -1547,7 +1547,7 @@ HLE(_ZN2nn2os13GetSystemTickEv) {
 }
 HLE(_ZN2nn2os22GetSystemTickFrequencyEv) { RET(HOS_TICK_HZ); }
 /* (longshot) At the counter's own rate, HOS_TICK_HZ (31.25 MHz: 32 ns a tick). These converted at the Switch 1's
-   19.2 MHz (ticks = ns * 12 / 625) while GetSystemTick counts 31.25 MHz, so a tick span came out 1.63x too long: OoT's
+   19.2 MHz (ticks = ns * 12 / 625) while GetSystemTick counts 31.25 MHz, so a tick span came out 1.63x too long: the game's
    present slept 1.63 ms for its 1 ms poll step (0x80590500: SleepThread(ConvertToTimeSpan(frequency / 1000))), and
    any of its timing through these was off by as much. HOS_TICK_CONVERT_192=1: as before */
 static int tick_convert_192(void) {
@@ -1566,7 +1566,7 @@ HLE(_ZN2nn2os17ConvertToTimeSpanENS0_4TickE) {
     RET(t * (int64_t)(1000000000ULL / HOS_TICK_HZ));
 }
 
-/* ---- fibers (longshot: nn::async's FiberTaskCoordinator, on OoT's nn.npln threads) ----------------------------
+/* ---- fibers (longshot: nn::async's FiberTaskCoordinator, on the game's nn.npln threads) ----------------------------
    A guest fiber is a Win32 fiber with its own guest context: the lifted frames on its host stack keep using that
    context wherever it runs, so a fiber may resume on another thread. Switching in, it takes the running thread's
    identity (TLS registers, host thread object); the thread's own context stays in HosThread.ctx. The fiber function
@@ -1748,7 +1748,7 @@ static int vc_better(HosThread *a, HosThread *b) {
 /* (2026-12-01, BC1: relink, pixl27, 12/11, ported from HeyListen 0.4.4; HOS_BG_CAP) Background threads and the host's cores.
    On the console a thread on an idle core costs the others nothing. Here the virtual cores run on the host's cores, beside the
    render, replay and audio threads: a background thread that runs while the frame's threads are busy takes its share of a
-   physical core from one of them (the SMT sibling). ReLink measured it at the Lost Woods' heavy spot, Link standing:
+   physical core from one of them (the SMT sibling). ReLink measured it at the forest maze' heavy spot, the hero standing:
    OptimizeChangeBanc and ParallelDecompThread both kept waiting for a core by chance 56.7 fps, one of them 54.3-55.2, neither
    52.3-52.7. So a background thread (priority value over 18: ParallelDecompThread 19 ... OptimizeChangeBanc 27; the frame's
    threads are 16 and 17) takes a free virtual core only while fewer than `cap` are held, and gives its core up when a frame
@@ -2039,7 +2039,7 @@ void hos_vcore_back(void) {
    read or write the thread's guest context (Ctx) or run guest code: what it would see there may be older than the loop. A
    stall dump of a thread spinning in a polled loop shows such older registers for the same reason. */
 /* (2026-11-26, BG1, Longshot #1642, measured there on RADV: the Market's frames of 50 ms or more 12-15 -> 2-7, the mean ~1.5 %
-   lower) HOS_BG_THROTTLE=<run us>:<sleep us> (=1: 300:3000; unset or =0: off here, until a console run): OoT's
+   lower) HOS_BG_THROTTLE=<run us>:<sleep us> (=1: 300:3000; unset or =0: off here, until a console run): the game's
    OptimizeChangeBank (guest priority 27, the lowest: on the console it gets only the time nothing else wants) runs without end
    here, 35-44 % of a logical processor at the Market, even at the host's lowest priority, and slows the thread on the other
    half of its core. After <run> of running it gives its virtual core up and sleeps <sleep> (whole ms, at least 1), at a

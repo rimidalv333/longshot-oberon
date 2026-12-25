@@ -10,8 +10,8 @@
 //    (interleaved gradient noise) so too few samples read as fine grain rather than bands
 //  - each sample weighted as McGuire et al. 2012 reconstruct a moving picture: a sample in front of the pixel counts as far as
 //    its own motion reaches it, one behind it as far as the pixel's motion reaches it, both by a cone, and two moving together
-//    by a cylinder. So Link running across a still background smears over it and the background does not smear into him,
-//    and a still Link in front of a pan stays sharp while the background behind him blurs. Depth compared as view distance
+//    by a cylinder. So the hero running across a still background smears over it and the background does not smear into him,
+//    and a still hero in front of a pan stays sharp while the background behind him blurs. Depth compared as view distance
 //    (the projection's two depth terms: view = db / (d - da)), softly over 5 % of it.
 // The picture's encoding is left as it is (the square root of the colour, or linear light on the HDR paths): the output pass
 // after it reads this image in place of the engine's.

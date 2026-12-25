@@ -1,4 +1,4 @@
-/* A C entry point for ZBIC decompression (Atmosphere's zstd with ZSTD_ZBIC_SUPPORT), loaded by nx2/zbic.py with
+/* A C entry point for ZBIC decompression (Atmosphere's zstd with ZSTD_ZBIC_SUPPORT), loaded by recomp/zbic.py with
  * ctypes. Returns the decompressed size, or -1 (bad data or the size is not in the frame header), or -2 (the
  * output buffer is too small or the data is corrupt). */
 #include <stddef.h>

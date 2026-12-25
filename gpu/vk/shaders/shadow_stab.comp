@@ -1,5 +1,5 @@
 #version 450
-// (patch) OoT's tree-shadow mask (3427a1dbefd5e02c writes its G and B channels, MIN-blended, into an RGBA8 target at the
+// (patch) the game's tree-shadow mask (3427a1dbefd5e02c writes its G and B channels, MIN-blended, into an RGBA8 target at the
 // scene's size) evened out over frames: the pass offsets each pixel's shadow lookup by a normal it reconstructs from a
 // gather of neighbouring depths, and on grass blades and leaf edges those neighbours flip between the blade and the
 // ground behind it with the camera's sub-pixel shift each frame: thin streaks flickering over sunlit ground, which the

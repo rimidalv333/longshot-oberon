@@ -10,7 +10,7 @@
 
    (longshot) Motion: with the Insert menu's Motion controls on (the default), the open pad with a gyroscope and an
    accelerometer (Switch Pro and pads in Switch mode, DualSense, DualShock 4, others) that was used last has them read
-   each poll and turned into the six-axis state OoT aims with (host/hos_motion.h), which nn_hid.c's
+   each poll and turned into the six-axis state the game aims with (host/hos_motion.h), which nn_hid.c's
    GetSixAxisSensorStates gives the game; Motion sensitivity X/Y and Invert motion X/Y apply there. Off, or with no such pad, the game sees the pad
    lying still, as before. */
 #include "hos.h"
@@ -91,7 +91,7 @@ static int pads_start(void) {
     /* (SDL2: PlayStation pads' rumble asked for; SDL3 turns it on when a rumble is first sent) */
     hos_sdl_hint("SDL_JOYSTICK_HIDAPI_PS5_RUMBLE", "1");
     hos_sdl_hint("SDL_JOYSTICK_HIDAPI_PS4_RUMBLE", "1");
-    /* (the map below is by position; SDL2 reports Nintendo pads by their labels unless told not to, which put a Switch Pro
+    /* (the map below is by position; SDL2 reports the original console's pads by their labels unless told not to, which put a Switch Pro
        Controller's A, on the right, at the bottom button's place: A acted as B and X as Y: SkyboundTotk issue 12. SDL3's
        are by position always) */
     hos_sdl_hint("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0");
@@ -145,7 +145,7 @@ static void rumble_strength(unsigned heavy, unsigned light, int percent, uint16_
     out[1] = (uint16_t)l;
 }
 
-/* A pad SDL just opened: HD rumble when it is a Switch Pro Controller or a Joy-Con and the SDL has the effect call
+/* A pad SDL just opened: HD rumble when it is an original console's own pad and the SDL has the effect call
    (HOS_HD_RUMBLE=0: never); whether SDL's driver takes it shows with the first packet. */
 static void hd_open(int i, void *gc) {
     static int env_off = -1;
@@ -163,11 +163,11 @@ static void hd_open(int i, void *gc) {
 
 /* A pad's HD rumble, each poll: its packet when due (hd_rumble_due). 1 when the pad plays HD rumble (the motor rumble
    is not sent to it); 0 when it does not, or SDL just refused it (then it gets the motor rumble from now on). side:
-   the left side's bytes, the right's, and both merged (for a single Joy-Con, which has only one). */
+   the left side's bytes, the right's, and both merged (for a single half of a pad, which has only one). */
 static int hd_poll(int i, const uint8_t side[3][4], long long now) {
     if (pads[i].hd == HD_RUMBLE_OFF) return 0;
     uint8_t packet[HD_RUMBLE_PACKET_SIZE];
-    const int single = pads[i].hd_kind == HD_RUMBLE_JOYCON_LEFT || pads[i].hd_kind == HD_RUMBLE_JOYCON_RIGHT;
+    const int single = pads[i].hd_kind == HD_RUMBLE_HALF_LEFT || pads[i].hd_kind == HD_RUMBLE_HALF_RIGHT;
     hd_rumble_packet(pads[i].hd_kind, single ? side[2] : side[0], single ? side[2] : side[1], packet);
     if (!hd_rumble_due(packet, pads[i].hd_sent, pads[i].hd_ever, now, pads[i].hd_ns)) return 1;
     const int was = pads[i].hd;
@@ -380,7 +380,7 @@ static void pads_poll(void) {
         uint16_t motors[2];
         rumble_strength((uint16_t)rumble_low, (uint16_t)rumble_high, strength, motors);
         const uint16_t lo = motors[0], hi = motors[1];
-        uint8_t side[3][4];   /* (the HD rumble pads': each side's bytes, then both merged for a single Joy-Con) */
+        uint8_t side[3][4];   /* (the HD rumble pads': each side's bytes, then both merged for a single half of a pad) */
         {
             float hv[2][4], felt[3][4];
             AcquireSRWLockShared(&hd_lock);
@@ -441,7 +441,7 @@ static void pads_poll(void) {
             v[3] = -v[3];
             /* (longshot) An axis steers once it has been seen at rest (inside the dead zone) since the pad was opened. The sticks are
                the strongest of all the pads', so a device whose axis reads held for good (a mapping that puts a trigger or an
-               unused axis on a stick, a second virtual pad) turned the camera or walked Link in circles on its own, with the
+               unused axis on a stick, a second virtual pad) turned the camera or walked the hero in circles on its own, with the
                player's pad at rest (#1673: Xbox 360 pad, CachyOS; #1661: GameSir 2 Lite, wired). A real stick rests at the start. */
             /* (a worn stick resting just past a small dead zone counts once it is pushed the other way: it went past its rest) */
             /* Rest is judged per axis, as before the circle: a phantom axis held past the dead zone keeps its partner

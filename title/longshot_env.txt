@@ -1,9 +1,12 @@
-# Longshot Oberon 4.0.2: longshot_env.txt. One NAME=value per line, # for comments. Copy this file into the title folder on
-# the console as longshot_env.txt (replace the old one). Every line here is set the way it was tested for 4.0.2: the ones
+# Longshot Oberon 4.5.0: longshot_env.txt. One NAME=value per line, # for comments. Copy this file into the title folder on
+# the console as longshot_env.txt (replace the old one). Every line here is set the way it was tested for 4.5.0: the ones
 # you can change to taste are marked "yours", the rest are tested values (some of them differ from the code's own default,
 # so keep them in the file even if they look like defaults).
 
-# ==== PROFILE: docked 1080p, 30 fps, async FSR 3.1 frame generation to 60 (default shipped profile) ====
+# ==== PROFILE: docked 1080p, native 60 fps (default shipped profile) ====
+# The game runs at its own 60: RX_VK_TURBO=1 (below), with Frame generation Off and Game frame rate cap Unlocked in the
+# menu (longshot_options.ini ships frame_generation=0, frame_rate_cap=0). Frame generation to 60 (from a locked 30) or to
+# 120 is still available from the in-game menu.
 # Output resolution (1920x1080 default, HDMI mode follows on restart) and Render scale (0.90 default, 1.00..0.35 in
 # 0.05 steps, live in real time) are controlled from the in-game menu and saved in longshot_options.ini.
 HOS_HANDHELD=0
@@ -27,6 +30,9 @@ RX_VK_FG_SNAP=1
 RX_VK_FG_LOWLAT=1
 # run FSR 3.1 frame interpolation on the PS5 async compute queue (saves ~4.5 ms/frame on the graphics queue)
 RX_VK_FG_ASYNC=1
+# (experimental, no 120 Hz TV was at hand) with the game's cap at Unlocked, made frames from its 60 up to 120: the in-game menu's
+# "Frame generation to 120 Hz". To see its picture and its cost on a 60 Hz TV: 1 shows the made frames alone, 2 the game's own
+#RX_VK_FG120_TEST=1
 # fades (area transitions, skipped cutscenes) made as one model of the whole picture: no fragments, not stepping at 30.
 # 1 is also the built-in value; 0 only for testing
 RX_VK_FG_FADEFIT=1
@@ -40,7 +46,7 @@ RX_VK_FG_FADEFIT=1
 #HOS_PS5_SAVE_PER_USER=1
 
 # ---- start-up screen ----
-# yours (opt-in): the shader and pipeline start-up screen as a console title's loading screen: black, the game's own Triforce
+# yours (opt-in): the shader and pipeline start-up screen as a console title's loading screen: black, the game's own emblem
 # loading icon in the bottom right (made from your game file by the builder: loading_icon.bin in the title folder). Remove the
 # # to turn it on; without it, the start-up screen with its progress bar as before
 #RX_VK_MINIMAL_LOADSCREEN=1
@@ -49,13 +55,14 @@ RX_VK_FG_FADEFIT=1
 # a camera-shutter blur on the 3D (never the HUD), along each pixel's own motion, so a pan at 30 doesn't step.
 # It only works on the raw 30: while frame generation makes frames it turns itself off, so it's safe to leave here.
 # 15 is a light touch, 50 a film camera's. It can't hide hitches (a late frame is still a late frame)
-RX_VK_MBLUR=15
+# (off since 23 Dec: at 60 it is only GPU time, most of it in turns)
+RX_VK_MBLUR=0
 
 # ---- picture ----
 # sharpening of the 3D before the HUD is controlled live by Sharpness in the in-game menu (longshot_options.ini, default 30)
 # the texture detail follows the upscaler's real resolution, a touch sharper than the game's own
 RX_VK_FSR_LOD=1
-# FSR 3.1 without its sub-pixel camera jitter: some of the game's effect layers (the Sacred Realm's platform glow, the shine on
+# FSR 3.1 without its sub-pixel camera jitter: some of the game's effect layers (the hall of light's platform glow, the shine on
 # water) are not jittered with the scene, and in 3 of FSR's 10 jitter positions FSR threw them out for a frame (a flicker
 # ~9 times a second). Edges a touch less smoothed; Sharpness in the menu covers the softness. Remove the line for the jitter
 RX_VK_FSR_JITTER=0
@@ -131,3 +138,72 @@ HOS_PS5_CPU=0
 # ---- shader cache: don't remove (removing them makes the console prepare its shaders again, hours) ----
 RX_VK_MESH_NOCULL=2c56dc1006942f74
 RX_VK_TASK_NOOCCL=2c56dc1006942f74
+
+# ---- native 60 (TURBO10) — ON by default in this profile (the line below is uncommented) ----
+# The game runs at its own 60 with no generated frames. In the menu: Frame generation = Off, Game frame rate cap =
+# Unlocked (this profile's longshot_options.ini ships both that way). The game and the renderer work on two frames at
+# once, in the console's own order, on cores of their own; the renderer does less for each draw; the GPU's passes keep its
+# cache; and the render scale steps down (never under 75%) only while the GPU is what holds the frame up.
+# To go back to the 30-fps + frame-generation profile, put a # in front of the next line and set the menu to Frame
+# generation 2x, Game frame rate cap 30 fps (locked).
+RX_VK_TURBO=1
+#
+# One run that measures it all: also remove the # of the next line and set HOS_KLOG=1 above. Then stand still for 75 seconds
+# in each heavy place: every part below is switched off and on there by itself and timed. Send the log and ps5_samples.txt.
+#RX_VK_DIAG=1
+#
+# With RX_VK_TURBO=1, one line each to put a part back as it was, without a rebuild (for finding a fault):
+#RX_VK_OVERLAP2=0           # the game and the renderer one after the other (1: TURBO4b's copies in place of the console's order)
+#RX_VK_CO_LIVE=0            # what the replay reads of the game's memory comes from copies made at each submit
+#RX_VK_METER_COPY=0         # the exposure's sums read where the GPU puts them
+#RX_VK_BARRIER_LEAN=0       # every barrier empties the GPU's cache (1: keeps the cache, flushes the targets each time)
+#RX_VK_FB_PACK=0            # the foliage drawn one draw at a time, eight waits of the GPU each (2: one at a time, three waits each)
+#RX_VK_FB_RESUME=0          # after the foliage's compute, the pass it lies in starts again behind a full barrier
+#RX_VK_RECORDER_LAP_KB=0    # the recorder's ring used to its full length
+#RX_VK_PREFETCH=0           # nothing fetched ahead at the binds
+#RX_VK_PUSH_PACKED=0        # a draw's descriptors compared and pushed one by one
+#RX_VK_ACTOR_THREAD=0       # FSR's actor motion noted on the render thread
+#RX_VK_PROG_MEMO=0          # a draw's program looked up in full
+#RX_VK_FAST_PATHS=0         # the other short cuts a draw takes
+#RX_VK_DISPATCH_WAIT=1      # a barrier between every two of the game's dispatches
+#RX_VK_ASYNC_PRESENT=0      # the picture handed over by the render thread
+#RX_VK_DRS=0                # the render scale stays where the menu has it (RX_VK_DRS_MIN=75: its floor, else 75 at 1080p, 60 at 1440p and 50 at 2160p; RX_VK_DRS_TARGET=60)
+#RX_VK_CO_NOWAIT=0          # the end of the game's frame waits for the GPU's results of the frame before (glows, exposure, sky light)
+#RX_VK_CO_LATE=0            # the game waits for the GPU right after its signal, not where it first writes what the GPU may still read
+#RX_VK_CO_DEPTH_OLD=0       # the culling's depth block: the newest that is done, not always the one of the frame before last
+#RX_VK_COLLECT_AHEAD=0      # the pages the game wrote are looked for on the render thread
+#RX_VK_CO_NEAR=0            # every bind looked up among the pages bound as copies
+#RX_VK_DEAD_PAST=0          # freeing what the GPU is done with waits for the recorder
+#RX_VK_TEX_PREFETCH=0       # a draw's textures looked up one after another
+#RX_VK_CO_2D=0              # the menus, the HUD and the passes over the whole picture read the game's memory where it lies (CO_TAIL is off then too)
+#RX_VK_CO_TAIL=0            # the game waits for all of the GPU's frame, not only for the work that reads the game's memory
+#RX_VK_CO_LIGHT=0           # menus and other light frames (under 1000 draws) wait for the GPU where the heavy ones do
+#RX_VK_GATE_SIGNAL=0        # a frame's drawing starts when its picture is asked for, not at the game's signal
+#RX_VK_RT_SPIN_US=0         # the render thread goes to sleep at once when it has nothing to do
+#RX_VK_LOOK_AHEAD=0         # nothing is read ahead of the render thread, nor measured
+#RX_VK_BANK_WORDS=0         # each word of the driver's banks worked out anew
+#RX_VK_HANDLE_EVAL=0        # the textures' handles worked out as before
+#RX_VK_READER=0             # the same (1: a thread on the other half of its core reads ahead of the render thread for good; unset: measured against nothing in the heavy places, the quicker kept)
+#RX_VK_RUNS=0               # every draw goes the whole way (unset: one that is much like the last goes a short one, checked against the whole one as it plays; 1: shadow and depth draws alone, 2: and those with colour, 3: and of programs that follow pointers)
+#RX_VK_NOTE_THREAD=0        # what play teaches this install (its programs and their states) is written by the render thread, 30-60 ms a time
+#RX_VK_BUILD_LEAN=0         # a draw's descriptors made with all the questions the tests need
+#RX_VK_STATE_COPY=0         # each waiting foliage draw keeps a copy of the whole state
+#RX_VK_OCC_LEAN=0           # all waiting occlusion counts gone through each time
+#RX_VK_CO_DISPATCH=1        # the compute passes' tables copied even when nothing has written them for seconds
+#RX_VK_FG_LEAN=0            # frame generation's own passes (the guide, the HUD's pieces, the fades) as up to 4.0.2: the same picture, several ms more of the GPU
+#RX_VK_FG120_DRS=0          # at 60 to 120 the render scale does not count the made frames' GPU time
+#RX_VK_FG_COPIES=1          # the upscaler's depth and motion copied for frame generation even while it makes no frames
+#RX_VK_CO_METER=0           # the game waits for the GPU to read the exposure's sums, not from their copies
+#RX_VK_CO_LAST=0            # the wait for the GPU's work ends with the frame's last passes, not with the 3D scene's last draw
+#RX_VK_PART_PLAN=0          # a frame's work goes to the GPU in pieces of one size (unset: smaller ones where the GPU is what holds the frame up)
+#RX_VK_SPV_LEAN=0           # the translated shaders go to the driver as they were made (their prepared files are kept beside the leaner ones': cache/lean/ holds those)
+#RX_VK_SWEEP_EVERY=10       # the renderer's whole look for textures to give back at every tenth frame (60)
+#HOS_COLLECT_SUMMARY=0      # every one of the marks of what the game wrote read at each submit
+#HOS_NVN_REC_LOCKS=0        # one lock for all of the game's recordings
+#HOS_NVN_CALL_AHEAD=0       # nothing fetched ahead where the game calls its recordings
+#HOS_MUTEX_AHEAD=0          # nothing fetched ahead where the game locks its mutexes
+#HOS_PS5_HEAP_LINES=0       # the title's own memory in small pages, as the console hands it out
+#HOS_PS5_GPU_FREE_MS=0      # the driver's small buffers go back to the console at once, not 20 ms after the GPU was done with them
+#HOS_PS5_KICK=0             # the driver's thread that starts the GPU's work keeps the priority it was made with (2: ten seconds each way in turns, for a test)
+#HOS_PS5_CLOCK_WRAP=0       # the renderer's and the driver's clock asks the system each time
+#HOS_SPIN_US=20             # the game's threads go to sleep sooner when they wait (with HOS_SPIN_OTHER_US=5: as before)

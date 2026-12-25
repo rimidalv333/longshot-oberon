@@ -6,20 +6,20 @@
 #endif
 
 /* (longshot #1209, f3aef2a6) The SDK's memcpy, memmove, memset, memcmp, strlen and strcmp done by the host's: ENTRY_HOOK_SYM(_FROM)s,
-   spliced at the entry of the SDK's own functions by the standalone lift (nx2/entry_hooks.py), which stay behind them. Each does
+   spliced at the entry of the SDK's own functions by the standalone lift (recomp/entry_hooks.py), which stay behind them. Each does
    what the SDK's does for every call it takes: memcpy is the SDK's memmove-safe one (overlapping copies come out as memmove's),
    memcpy, memmove and memset return the destination as they found it in x0, memcmp and strcmp the difference of the first
    unequal bytes (unsigned) as a 32-bit int, zero-extended in x0 as the SDK's leaves it. What they write is marked for the GPU
    mirror's scan as the lifted stores mark it: every 4 KB page of the range, after the data (HOS_WRITTEN).
    HOS_GUEST_LIBC=1: every call is the game's own (lifted) code, for an A/B on one build. The first call logs which it is.
    (Before #1209 these were defined but never called: nothing in the lift named them. They run only after a lift with
-   nx2/entry_hooks.py) */
+   recomp/entry_hooks.py) */
 /* (Measured against the lifted SDK functions, one thread, warm caches: the host's copy is as fast or faster at every size,
    2-9x from 128 bytes. But Windows' memmove switches to non-temporal stores at about 1.75 MB: such a copy took 6x as long as a
    cached one and left its destination out of the cache. So a copy or a fill over LIBC_PIECE bytes goes in pieces below that,
    each marked once written, with the interrupt poll the lifted loop has between them (A64_POLL: the virtual cores' hand-off,
-   nx2/poll.py). memset under 8 bytes and memcmp under 16 are the SDK's own: the call cost more there than it saved.
-   ENTRY_HOOK_SYM_FROM's size is tested in the spliced line itself (nx2/entry_hooks.py), so those calls do not leave the
+   recomp/poll.py). memset under 8 bytes and memcmp under 16 are the SDK's own: the call cost more there than it saved.
+   ENTRY_HOOK_SYM_FROM's size is tested in the spliced line itself (recomp/entry_hooks.py), so those calls do not leave the
    lifted code) */
 #define LIBC_PIECE (256u << 10)
 /* HOS_HLE_STATS=1: the calls the host took, per function ("hle: <n> libc_memcpy;" ...), and those over LIBC_PIECE

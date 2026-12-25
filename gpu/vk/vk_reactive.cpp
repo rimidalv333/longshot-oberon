@@ -85,6 +85,7 @@ void free_dead() {
     const uint64_t now = texture_frame_no(), done = vk_timeline_completed();
     for (size_t i = 0; i < s.dead.size();) {
         if (now - s.dead[i].frame > 4 && s.dead[i].value && done >= s.dead[i].value) {
+            rec::DeadPast past;   // (TURBO6, DF1: the GPU has run what used it, so the recorder is past that too)
             s.dead[i].free();
             s.dead[i] = std::move(s.dead.back());
             s.dead.pop_back();
@@ -205,7 +206,7 @@ void dispatch_mask_locked(VkCommandBuffer cmd, State& s, VkImageView now_view, V
     // console at 30 (2026-12-13): rain holds, no warping. RX_VK_REACTIVE_MAX still caps it at 0.9
     static const float detail = env_float("RX_VK_REACTIVE_DETAIL", 30.0f, 0.0f, 64.0f);
     if (!(flags & 4)) flags |= (int32_t)((uint32_t)(detail * 256.0f + 0.5f) << 16);
-    // (2026-12-16, REACTIVE7) the boost for streaks over a bare scene alone: over Lake Hylia's rippled water it gave the whole lake the
+    // (2026-12-16, REACTIVE7) the boost for streaks over a bare scene alone: over the lake's rippled water it gave the whole lake the
     // highest mask, and no detail came together on it. RX_VK_FG_LSG4=0: as before
     static const bool bare = !getenv("RX_VK_FG_LSG4") || atoi(getenv("RX_VK_FG_LSG4")) != 0;
     if (bare) flags |= 8;

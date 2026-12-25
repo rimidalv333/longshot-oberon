@@ -3,7 +3,7 @@
 // as AMD FSR 3.1's frame interpolation builds its fields (third_party/fidelityfx-sdk .../frameinterpolation: the game motion
 // vector field at the interpolated frame's place, and the previous frame's depth reconstructed from the current one's).
 //
-// Why: Link's legs, his shield's edge, a pillar's edge torn or ghosted in the made frames (47.log's video, frames 40-47; "faint
+// Why: the hero's legs, his shield's edge, a pillar's edge torn or ghosted in the made frames (47.log's video, frames 40-47; "faint
 // ghost auras"). fg_synth3.comp finds each made pixel's motion by stepping from the made pixel to where it is in the new frame
 // (v = motion(p + (1 - t) v), twice): at a moving silhouette that walk lands on whichever surface it meets first, often the one
 // behind, and the pixel took the image search's 8x8 vector or the nearer frame whole. Here every new-frame point is carried to
@@ -51,7 +51,7 @@ void main() {
     const vec2 v = -texelFetch(gmv, best, 0).xy * vec2(pc.msx, pc.msy);   // (from the frame before to the new one)
     // (2026-12-01, FB1: the depth of the texel whose motion the point takes, as FSR 3.1 dilates both: a background point beside a
     // silhouette that took the front surface's motion was a background depth carried at the front's motion, and won cells it had
-    // no right to. Offline on lab10 (Link, 4 dumps): Navi's misfit 109.8 -> 105.1 % summed, the rest as it was)
+    // no right to. Offline on lab10 (the hero, 4 dumps): the guide's misfit 109.8 -> 105.1 % summed, the rest as it was)
     const float z = max(bd, 0.0);
     const uint zb = floatBitsToUint(z) + 1u;
     const ivec2 ct = ivec2(floor((q - (1.0 - pc.t) * v) * 0.5));   // (its place at t)

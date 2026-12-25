@@ -1,11 +1,11 @@
 #version 450
-// (2026-12-01, AL1) The actor layer for fg_synth3.comp: Link, Navi and the other skinned characters (the temporal chain's actor
+// (2026-12-01, AL1) The actor layer for fg_synth3.comp: the hero, the guide and the other skinned characters (the temporal chain's actor
 // draws: where the chain's motion is off the camera's alone by over pc.thr output pixels) carried from the new frame to the made
 // frame's time t along their own motion, the nearest surface kept, and their place in the frame before marked.
 // mode 0: clear (atz at the output's size, acta at half); 1: each actor pixel's depth into atz where it lands at t (atomicMax:
 // reversed depth, larger is nearer; float bits + 1, 0 none), and its place in the frame before into acta; 2: the winner of
 // each landing place writes its offset from there back to its new-frame pixel ((1 - t) v) into atoff.
-// Offline (lab10, the shader's logic replayed: _port1125b/al1/al2.py) Link's pixels off by > 24 41 -> 30 % and 28 -> 20 %, the
+// Offline (lab10, the shader's logic replayed: _port1125b/al1/al2.py) the hero's pixels off by > 24 41 -> 30 % and 28 -> 20 %, the
 // band 19 -> 18 % and 15 -> 11 %, and no see-through second copy of the shield or legs (al2_*.png)
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D gmv;    // (the chain's motion, RG16F at the render size: render pixels toward the frame before)

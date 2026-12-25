@@ -1,7 +1,7 @@
 /* (Longshot Oberon, 2026-12-06: from morpheus302's PS5_Grapnel v0.2.1 host/posix/ps5_mic.h, unchanged but for its switch: on
-   unless HOS_PS5_MIC=0, the menu's Microphone row and the ocarina's own mode deciding whether the game listens; the port is
+   unless HOS_PS5_MIC=0, the menu's Microphone row and the flute's own mode deciding whether the game listens; the port is
    made at the start either way and parked, as below. HOS_PS5_MIC_TYPE=0: the voice-chat type tried first)
-   (ps5, lot 86) Player 1's DualSense microphone for host/nn_audio_in.c: the ocarina played by voice (or humming), as Longshot
+   (ps5, lot 86) Player 1's DualSense microphone for host/nn_audio_in.c: the flute played by voice (or humming), as Longshot
    does on a PC through SDL (host/hos_sdl.c). host/posix/hos_sdl_ps5.c gives this file the console's calls (sceAudioIn, the
    signed-in user, a thread, the log) and answers host/hos_sdl.h's hos_sdl_mic_* with it; tests/test_ps5_microphone.py runs it
    on the PC with stand-ins for them. SPDX-License-Identifier: GPL-3.0-or-later.
@@ -16,7 +16,7 @@
    sceAudioInInit failed 0x80260108 and a late sceAudioInOpen 0x8026010b, and the service and the port made early, then kept,
    worked. What differs here, and why:
    - the port is made once, early (hos_sdl_init's controllers, after main: never in a static initializer), and kept for the
-     whole run, parked while no one listens: the game starts and stops its input streams each time the ocarina comes out
+     whole run, parked while no one listens: the game starts and stops its input streams each time the flute comes out
      (a fraction of a second to a song's length), and a port opened late may be refused;
    - one capture thread for the whole run, asleep while no one listens: an ended thread's stack is never given back on the
      console (host/posix/win32_posix.c CreateThread);

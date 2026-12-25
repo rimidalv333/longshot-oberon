@@ -46,8 +46,20 @@ void programs_slow_upload(double ms, uint32_t width, uint32_t height, uint32_t n
 void module_ids_on();
 /// A compute program's module made from its code: its identifier kept for the next run (longshot_module_ids.bin)
 void module_id_learned(uint64_t key, uint64_t variant, VkShaderModule module);
-/// What was learned, written (a load worker after its job, and the close)
+/// (TURBO11.1 / MI1, MI2) the same with the identifier itself; and a module's identifier (n bytes, at most 32). False: off, or none
+void module_id_keep(uint64_t key, uint64_t variant, const uint8_t* id, uint32_t n);
+bool module_id_ask(VkShaderModule module, uint8_t* id, uint32_t* n);
+/// (MI2) the identifier of each module this thread makes for a stand-in from now on goes to id (32 bytes) and *n; null: no more
+void lazy_id_watch(uint8_t* id, uint32_t* n);
+/// Whether identifiers are kept at all (the driver has them, RX_VK_MODULE_IDS is not 0)
+bool module_ids_used();
+/// (MI3) a first dispatch's pipeline by its program's identifier, null: as before
+VkPipeline compute_pipeline_known(const Program& p);
+/// What was learned is in its file, or two seconds have gone by (the close, the preparation's end)
 void module_ids_flush();
+/// (NW1, vk_draw.cpp) bytes for the end of a file that stays open, by the thread that writes what play teaches; and all of those written, or ms gone by
+void note_apart(FILE* f, const void* bytes, size_t n);
+void notes_apart_settle(int ms);
 
 /// Where a ready pipeline for a program variant and its state comes from, nothing compiled. One source today: the pipeline
 /// cache objects (the start's cache in memory, then the driver's own). Another (pipeline binaries, shader module identifiers)

@@ -4,7 +4,7 @@
 // A pool's import is made at its first binding and stays in the table for as long as anything binds it. When the game
 // finalizes the pool (a map change lets the old area's go), nothing binds there until a new pool is made over it, and the
 // import stays pinned: the idle valve (imports_give_back) takes it only past a watermark of the system heap, and the mirror
-// trim (mirror_trim.h) only takes mirrored ones, under VRAM pressure. A tour Hyrule Field <-> Market twice on an RTX 3070 Ti
+// trim (mirror_trim.h) only takes mirrored ones, under VRAM pressure. A tour the open field <-> Market twice on an RTX 3070 Ti
 // (32 GB) left 61-82 imports, 428-728 MB, outside every game pool. One goes back once it has been outside every pool and unbound
 // for kDeadSubmits submissions, the GPU is past its last binding, and the replay has replayed whole every submission the game
 // had queued when it was first seen outside (work queued before the pool was finalized can still bind it; a queue stopped at an

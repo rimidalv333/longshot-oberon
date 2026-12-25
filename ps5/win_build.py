@@ -2,7 +2,7 @@
 game file, with the Windows tools build.cmd bundles (LLVM 18.1.8 for Windows, Python 3.12, a64emit.dll, zbic.dll and
 ps5-native-tool.exe), no WSL.
 
-    python -I -u ps5/win_build.py <your oot.nup> --tools <the tools folder> [--jobs N] [--out DIR] [--skip-hash-check]
+    python -I -u ps5/win_build.py <your game.nup> --tools <the tools folder> [--jobs N] [--out DIR] [--skip-hash-check]
 
 Every step is build.sh's, with its checks, its marks (a step that is done is not done again) and its logs in work/logs; the
 compile and the link are ps5/build.py's (which runs ps5/tools/link.py in link.sh's place on Windows). From the same release zip
@@ -20,7 +20,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TITLE_ID = "PPSA93339"
-VERSION = "4.0.2"
+VERSION = "4.5.0"
 EXEFS_SHA256 = {
     "main": "2591fb99008d0814f8056c3f36b36790048ed857ff0ae2bb3a4c1e37b960a4de",
     "main.npdm": "94c154d83cbaca00d092958cc2b3a0494d7308fe49de8cb33ece7e9e67303ea7",
@@ -98,10 +98,10 @@ def mem_gb():
 
 
 def loading_icon(romfs, assets, env, append=False):
-    """(LOADICON2) the game's Triforce loading icon for the minimal start-up screen (RX_VK_MINIMAL_LOADSCREEN=1), from the
+    """(LOADICON2) the game's emblem loading icon for the minimal start-up screen (RX_VK_MINIMAL_LOADSCREEN=1), from the
     extracted romfs into work/assets/loading_icon.bin; none: that screen black alone"""
     with open(os.path.join(ROOT, "work", "logs", "loading_icon.log"), "a" if append else "w", newline="\n") as f:
-        r = subprocess.run([sys.executable, "-I", "-X", "utf8", "nx2/loading_icon.py", "--romfs", romfs, "--out",
+        r = subprocess.run([sys.executable, "-I", "-X", "utf8", "recomp/loading_icon.py", "--romfs", romfs, "--out",
                             os.path.join(assets, "loading_icon.bin")], stdout=f, stderr=subprocess.STDOUT, env=env)
     note("loading icon made" if r.returncode == 0 else "warning: the loading icon was not made (the log: work/logs/loading_icon.log)")
     return r.returncode == 0
@@ -109,8 +109,8 @@ def loading_icon(romfs, assets, env, append=False):
 
 def prompt_scripts_hash():
     """(UPGRADE1) short digest of every prompt generator script and PNG override so an update regenerates prompts/"""
-    files = ["nx2/prompt_assets.py", "nx2/prompt_faces.py", "nx2/prompt_draw.py", "nx2/prompt_keys.py", "host/prompts.c"]
-    faces_dir = os.path.join(ROOT, "nx2", "prompt_faces")
+    files = ["recomp/prompt_assets.py", "recomp/prompt_faces.py", "recomp/prompt_draw.py", "recomp/prompt_keys.py", "host/prompts.c"]
+    faces_dir = os.path.join(ROOT, "recomp", "prompt_faces")
     if os.path.isdir(faces_dir):
         for base, _, names in sorted(os.walk(faces_dir)):
             for n in sorted(names):
@@ -206,7 +206,7 @@ def main():
         note("(if this check fails on a dump you know is good, run the same command again with --skip-hash-check at the end)")
         r = subprocess.run([python, "-I", "-X", "utf8", os.path.join(ROOT, "ps5", "tools", "check_nup.py"), game], env=env)
         if r.returncode:
-            die("%s is not a good .nup of Ocarina of Time 1.1.1 (see above). If you are sure it is your own good dump, run "
+            die("%s is not a good .nup of the game's version 1.1.1 (see above). If you are sure it is your own good dump, run "
                 "build.cmd again with --skip-hash-check (unsupported)" % os.path.basename(game))
         with open(check, "w") as f:
             f.write(mark + "\n")
@@ -218,10 +218,13 @@ def main():
         return all(os.path.isfile(os.path.join(d, n)) and sha256(os.path.join(d, n)) == h for n, h in EXEFS_SHA256.items())
 
     step("the game's program: read out of the .nup and translated to C (5 to 15 minutes)")
-    lift_files = ("nx2/lift.py", "nx2/oot_patches.py", "nx2/split_hot.py", "ps5/profiles/hot_funcs_longshot_v3.txt",
-                  "nx2/oot_shadow.py")   # (4.0.0: as build.sh: the shadow hook goes in at the lift)
-    lift_hash = hashlib.sha256("".join(sha256(os.path.join(ROOT, *f.split("/"))) + "  " + f + "\n"
-                                       for f in lift_files).encode()).hexdigest()[:16]
+    lift_files = ("recomp/lift.py", "recomp/game_patches.py", "recomp/split_hot.py", "ps5/profiles/hot_funcs_longshot_v4.txt",
+                  "recomp/fastfp.py", "recomp/fastvec.py", "recomp/vecfp.py", "recomp/fpxkeep.py", "recomp/cmpflags.py", "recomp/guest_locals.py",
+                  "recomp/lift_fast.py", "recomp/scalarfp.py", "recomp/chunks.py", "recomp/ran_funcs.txt",   # (TURBO6: as build.sh)
+                  "recomp/game_shadow.py")   # (4.0.0: as build.sh: the shadow hook goes in at the lift)
+    lift_env = "".join("%s=%s " % (k, v) for k, v in sorted(env.items()) if k == "GAME_LIFT_FAST" or k.startswith("A64_"))
+    lift_hash = hashlib.sha256(("".join(sha256(os.path.join(ROOT, *f.split("/"))) + "  " + f + "\n"
+                                        for f in lift_files) + lift_env).encode()).hexdigest()[:16]
     lift_mark = nup_id + " " + lift_hash
     done_file = os.path.join(ROOT, "work", "lift", ".done")
     lift_done = open(done_file).read().strip() if os.path.exists(done_file) else ""
@@ -234,20 +237,22 @@ def main():
             os.remove(done_file)
         for attempt in (1, 2, 3):
             rmtree(os.path.join(ROOT, "work", "game"))
-            run("game-extract", [python, "-I", "-u", "-X", "utf8", "nx2/nup.py", game, "--only", "exefs", "--extract",
+            run("game-extract", [python, "-I", "-u", "-X", "utf8", "recomp/nup.py", game, "--only", "exefs", "--extract",
                                  os.path.join(ROOT, "work", "game")], env)
             if exefs_ok():
                 break
             note("the extracted program does not match its hash (attempt %d): extracting it again" % attempt)
             if attempt == 3:
-                die("the game's program never extracted right: not Ocarina of Time 1.1.1, or this PC's memory is unstable")
+                die("the game's program never extracted right: not the game's version 1.1.1, or this PC's memory is unstable")
         os.makedirs(os.path.join(ROOT, "work", "lift", "image"), exist_ok=True)
-        lenv = dict(env, OOT_WORK=os.path.join(ROOT, "work", "lift"),
-                    A64_HOT_FUNCS=os.path.join(ROOT, "ps5", "profiles", "hot_funcs_longshot_v3.txt"), A64_HOT_CHUNK="1")
-        run("game-lift", [python, "-I", "-u", "-X", "utf8", "nx2/lift.py", "--standalone", "--write", "--exefs",
+        lenv = dict(env, GAME_WORK=os.path.join(ROOT, "work", "lift"),
+                    A64_HOT_FUNCS=os.path.join(ROOT, "ps5", "profiles", "hot_funcs_longshot_v4.txt"), A64_HOT_CHUNK="1")
+        run("game-lift", [python, "-I", "-u", "-X", "utf8", "recomp/lift.py", "--standalone", "--write", "--exefs",
                           os.path.join(ROOT, "work", "game", "exefs"), "--work", os.path.join(ROOT, "work", "lift")], lenv)
-        run("game-split-hot", [python, "-I", "nx2/split_hot.py", "work/lift/sa/gen"], env)
-        run("game-patches", [python, "-s", "-E", "nx2/oot_patches.py", "work/lift/sa/gen"], env)
+        if env.get("GAME_LIFT_FAST", "0").strip().lower() not in ("", "0", "false", "off", "no"):   # (every patch made again: build.sh)
+            run("lift-guard", [python, "-I", "recomp/lift_guard.py", os.path.join(ROOT, "work", "logs", "game-lift.log")], env)
+        run("game-split-hot", [python, "-I", "recomp/split_hot.py", "work/lift/sa/gen", "16"], env)   # (as build.sh)
+        run("game-patches", [python, "-s", "-E", "recomp/game_patches.py", "work/lift/sa/gen"], env)
         with open(done_file, "w") as f:
             f.write(lift_mark + "\n")
 
@@ -259,20 +264,20 @@ def main():
     idone = os.path.join(assets, ".loading_icon.done")
     # (UPGRADE1: shader list, button prompts and loading icon each carry their own script stamp, so an upgrade that updates
     # prompts or the loading icon regenerates only those in seconds instead of keeping stale assets or re-extracting Shader/)
-    shader_hash = sha256(os.path.join(ROOT, "nx2", "shader_census.py"))[:16]
+    shader_hash = sha256(os.path.join(ROOT, "recomp", "shader_census.py"))[:16]
     assets_mark = nup_id + " " + shader_hash
     prompts_mark = nup_id + " " + prompt_scripts_hash()
-    icon_mark = nup_id + " " + sha256(os.path.join(ROOT, "nx2", "loading_icon.py"))[:16]
+    icon_mark = nup_id + " " + sha256(os.path.join(ROOT, "recomp", "loading_icon.py"))[:16]
     assets_done = open(adone).read().strip() if os.path.exists(adone) else ""
     if os.path.isfile(os.path.join(assets, "longshot_shaders.bin")) and \
-            (assets_done == assets_mark or (shader_hash == "7b231b8ec607c26a" and assets_done.startswith(nup_id + " "))):
+            (assets_done == assets_mark or (shader_hash == "330ff756fb5f6e19" and assets_done.startswith(nup_id + " "))):
         note("shader list done already, from this file")
     else:
         rmtree(assets)
         rmtree(romfs)
         os.makedirs(assets)
         extract = os.path.join(ROOT, "work", "romfs-extract")
-        run("game-romfs", [python, "-I", "-u", "-X", "utf8", "nx2/nup.py", game, "--only", "romfs", "--extract", extract,
+        run("game-romfs", [python, "-I", "-u", "-X", "utf8", "recomp/nup.py", game, "--only", "romfs", "--extract", extract,
                            "--romfs-parts", ROMFS_PARTS], env)
         found = heads = None
         for base, dirs, files in os.walk(extract):
@@ -290,10 +295,10 @@ def main():
             die("game files failed their hashes as they were extracted (%s lists them): run again" % heads)
         shutil.move(found, romfs)
         rmtree(extract)
-        run("shader-list", [python, "-I", "-X", "utf8", "nx2/shader_census.py", romfs, "--out",
+        run("shader-list", [python, "-I", "-X", "utf8", "recomp/shader_census.py", romfs, "--out",
                             os.path.join(assets, "longshot_shaders.bin")], env)
         with open(os.path.join(ROOT, "work", "logs", "prompts.log"), "w", newline="\n") as f:
-            r = subprocess.run([python, "-I", "-X", "utf8", "nx2/prompt_assets.py", "--romfs", romfs, "--out",
+            r = subprocess.run([python, "-I", "-X", "utf8", "recomp/prompt_assets.py", "--romfs", romfs, "--out",
                                 os.path.join(assets, "prompts")], stdout=f, stderr=subprocess.STDOUT, env=env)
         if r.returncode == 0:
             with open(pdone, "w") as f:
@@ -319,12 +324,12 @@ def main():
         rmtree(pdone)
         os.makedirs(assets, exist_ok=True)
         with open(os.path.join(ROOT, "work", "logs", "prompts.log"), "w", newline="\n") as f:
-            r = subprocess.run([python, "-I", "-u", "-X", "utf8", "nx2/nup.py", game, "--only", "romfs", "--extract", extract,
+            r = subprocess.run([python, "-I", "-u", "-X", "utf8", "recomp/nup.py", game, "--only", "romfs", "--extract", extract,
                                 "--romfs-parts", PROMPT_ROMFS_PARTS], stdout=f, stderr=subprocess.STDOUT, env=env)
         found = next((os.path.join(b, "romfs") for b, d, _ in os.walk(extract) if "romfs" in d), None) if r.returncode == 0 else None
         if found:
             with open(os.path.join(ROOT, "work", "logs", "prompts.log"), "a", newline="\n") as f:
-                r = subprocess.run([python, "-I", "-X", "utf8", "nx2/prompt_assets.py", "--romfs", found, "--out",
+                r = subprocess.run([python, "-I", "-X", "utf8", "recomp/prompt_assets.py", "--romfs", found, "--out",
                                     os.path.join(assets, "prompts")], stdout=f, stderr=subprocess.STDOUT, env=env)
             if r.returncode == 0:
                 with open(pdone, "w") as f:
@@ -343,7 +348,7 @@ def main():
         rmtree(idone)
         os.makedirs(assets, exist_ok=True)
         with open(os.path.join(ROOT, "work", "logs", "loading_icon.log"), "w", newline="\n") as f:
-            r = subprocess.run([python, "-I", "-u", "-X", "utf8", "nx2/nup.py", game, "--only", "romfs", "--extract", extract,
+            r = subprocess.run([python, "-I", "-u", "-X", "utf8", "recomp/nup.py", game, "--only", "romfs", "--extract", extract,
                                 "--romfs-parts", "Pack/ZsDic.pack.zs,UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"],
                                stdout=f, stderr=subprocess.STDOUT, env=env)
         found = next((os.path.join(b, "romfs") for b, d, _ in os.walk(extract) if "romfs" in d), None) if r.returncode == 0 else None
@@ -356,7 +361,11 @@ def main():
         rmtree(extract)
 
     step("the title: the game, the runtime and the renderer compiled and linked (30 to 90 minutes the first time)")
-    tenv = dict(env, PS5_VK_PGO=os.environ.get("PS5_VK_PGO") or os.path.join(ROOT, "ps5", "profiles", "vk.profdata"),
+    # (2026-12-22, TURBO7: the renderer's own profile, as build.sh)
+    vk_pgo = os.path.join(ROOT, "ps5", "profiles", "vk_render.profdata")
+    if not os.path.isfile(vk_pgo):
+        vk_pgo = os.path.join(ROOT, "ps5", "profiles", "vk.profdata")
+    tenv = dict(env, PS5_VK_PGO=os.environ.get("PS5_VK_PGO") or vk_pgo,
                 PS5_VK_LTO="thin")
     for attempt in (1, 2):
         log = os.path.join(ROOT, "work", "logs", "title.log")
@@ -385,7 +394,7 @@ def main():
         os.remove(shipped)
     if os.path.isdir(os.path.join(ROOT, "assets", "pipeline_states")):
         with open(os.path.join(ROOT, "work", "logs", "pipeline_states.log"), "w", newline="\n") as f:
-            r = subprocess.run([python, "-I", os.path.join(ROOT, "nx2", "pipeline_states.py"), "merge", "--dir",
+            r = subprocess.run([python, "-I", os.path.join(ROOT, "recomp", "pipeline_states.py"), "merge", "--dir",
                                 os.path.join(ROOT, "assets", "pipeline_states"), "--out", shipped], stdout=f,
                                stderr=subprocess.STDOUT, env=env)
         if r.returncode == 0:
@@ -410,8 +419,14 @@ def main():
     rmtree(os.path.join(title, "fonts"))   # (CJK1: Noto Sans CJK for the menu in Japanese, Korean and Chinese; OFL)
     if os.path.isdir(os.path.join(ROOT, "title", "fonts")):
         shutil.copytree(os.path.join(ROOT, "title", "fonts"), os.path.join(title, "fonts"))
-    if not os.path.isfile(os.path.join(title, "longshot_options.ini")):
-        shutil.copyfile(os.path.join(ROOT, "title", "longshot_options.ini"), os.path.join(title, "longshot_options.ini"))
+    # (2026-12-25) the options defaults are the shipped ones every build, the same way the env file is (before, an ini already
+    # in dist/ was kept, so a build's new defaults never reached a rebuilt folder); a hand-edited one is kept beside it
+    dst_ini = os.path.join(title, "longshot_options.ini")
+    src_ini = os.path.join(ROOT, "title", "longshot_options.ini")
+    if os.path.isfile(dst_ini) and open(dst_ini, "rb").read() != open(src_ini, "rb").read():
+        shutil.copyfile(dst_ini, os.path.join(title, "longshot_options.previous.ini"))
+        note("longshot_options.ini replaced by the shipped one; the one there before: longshot_options.previous.ini")
+    shutil.copyfile(src_ini, dst_ini)
     dst_env = os.path.join(title, "longshot_env.txt")
     src_env = os.path.join(ROOT, "title", "longshot_env.txt")
     if os.path.isfile(dst_env) and open(dst_env, "rb").read() != open(src_env, "rb").read():
@@ -427,10 +442,10 @@ def main():
     print("\nBuilt: %s in %d min\neboot.bin sha256 %s\n" % (title, (time.time() - T0) // 60, sha256(eboot)), flush=True)
     print("On the console, with its homebrew environment running and an FTP server on:\n"
           "  1. Copy the whole %s folder to /data/homebrew/%s.\n"
-          "  2. Copy your game file, named oot.nup, to one of these (the first one there is used):\n"
-          "       /data/homebrew/%s/oot.nup       in the title folder itself: everything in one folder\n"
-          "       /data/lichii/roms/oot/oot.nup          shared with PS5_Lichii (make the folders)\n"
-          "       /data/prosperoeden/roms/oot/oot.nup    PS5_Lichii's older folder\n"
+          "  2. Copy your game file, named game.nup, to one of these (the first one there is used):\n"
+          "       /data/homebrew/%s/game.nup       in the title folder itself: everything in one folder\n"
+          "       or leave it in PS5_Lichii's rom folder, if it is there already\n"
+          "       (its older folder is found too)\n"
           "     or any path, set as HOS_PS5_NUP=<path> in longshot_env.txt.\n"
           "  3. Start Longshot Oberon from the home screen (ShadowMountPlus puts it there) or your homebrew launcher.\n"
           "eboot.bin, image.bin, longshot_shaders.bin and prompts/ are made from your game: keep them to yourself." % (TITLE_ID, TITLE_ID, TITLE_ID),

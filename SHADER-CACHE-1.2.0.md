@@ -2,13 +2,13 @@
 
 What changed in the shader preparation and the renderer since 1.1.0, why, and what was measured on a base PS5 (Slim).
 Every number below comes from the title's own log lines on the console. "Before" runs are the 1.1.0 code, "after" runs
-are this release, on the same save and the same route (Hyrule Field, Kokiri Forest, the field again, the daytime Market).
+are this release, on the same save and the same route (the open field, the first forest, the field again, the daytime Market).
 
 ## 1. The first-sight glow (pop-in of bright, unlit objects)
 
 **What players saw:** the first time something was on screen it showed up bright white, or as a "silhouette of light",
-and filled in piece by piece: Link's house, Ganondorf and his horse, Kaepora Gaebora, the Market, the wolfos in the Sacred
-Meadow, white ground and cyan holes in Hyrule Field's cliffs on a fresh cache. Never a second time.
+and filled in piece by piece: the hero's house, the villain and his horse, the owl, the Market, the wolves in the Sacred
+Meadow, white ground and cyan holes in the open field's cliffs on a fresh cache. Never a second time.
 
 **Why:** the materials' pipelines weren't built yet, so their draws were left out (up to 990 draws a frame "left out (not
 ready)", 200-300 pipeline jobs queued), while the glow, rim and additive passes, whose pipelines were ready, still drew.
@@ -78,7 +78,7 @@ The pack is ~660 MB on disk.
 The game is held to 30 fps, so the gains show as headroom and steadier frames, not a higher number.
 - The 30 holds in the daytime Market while turning the camera, with the full list loaded (2,000-2,499 draws: 29.8 fps
   average, the same as before while carrying ~38,000 more pipelines).
-- **The reflection cube on every 3rd turn (CM1, on by default).** OoT repaints one face of a reflection cube every frame by
+- **The reflection cube on every 3rd turn (CM1, on by default).** The game repaints one face of a reflection cube every frame by
   drawing the scene around the camera again: 400-500 draws a frame in the Market (~17-20% of the frame), 60-160 in the
   field. Now each face is repainted every 3rd time its turn comes. In the Market that's ~150 draws a frame instead of ~440.
   Reflections still look the same (playtested at 2 and 3). `RX_VK_CUBEMAP_EVERY=1` draws every turn, as before.
@@ -118,7 +118,7 @@ rare blink replaces a texture downscale, and normal play never sees it.
 Doing it properly is a few hours of work plus test runs, so it's left for a later update.
 
 Other open items:
-- The 180-degree turn hitch in the field and Kokiri: textures thrown out and loaded again (spread the reload over frames).
+- The 180-degree turn hitch in the field and the first forest: textures thrown out and loaded again (spread the reload over frames).
 - The pipeline list's read-back step (~15 min of small reads) and the step-1 slowdown over its length.
 - A ~138 s load at the end of the first start (the mesh fallback programs kept ready).
 - The FSR upscaler's own compute pipelines are compiled the first time they run (a few one-time stalls in the very first

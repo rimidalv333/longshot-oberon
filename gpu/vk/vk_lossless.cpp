@@ -32,6 +32,10 @@
 #include "shaders/fg_guide_ground_comp_spv.h"
 #include "shaders/fg_guide_fill_comp_spv.h"
 #include "shaders/fg_guide_mark_comp_spv.h"
+#include "shaders/fg_guide_grow_lean_comp_spv.h"     // (LEAN1: grow, ground, fill and mark made for the GPU's caches)
+#include "shaders/fg_guide_ground_lean_comp_spv.h"
+#include "shaders/fg_guide_fill_lean_comp_spv.h"
+#include "shaders/fg_guide_mark_lean_comp_spv.h"
 #include "shaders/fg_guide_spread_comp_spv.h"
 #include "shaders/fg_guide_weight_comp_spv.h"
 #include "shaders/fg_guide_apply_comp_spv.h"
@@ -41,6 +45,7 @@
 #include "shaders/fg_swing_now_comp_spv.h"
 #include "shaders/fg_swing_then_comp_spv.h"
 #include "vk_draw.h"   // (extern_guarded_shader_module, descriptors_disturbed)
+#include "vk_framegen.h"   // (framegen_lean)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work)
 
 namespace mkwvk {
@@ -149,6 +154,7 @@ std::array<std::array<uint8_t, 2>, kShaders4> samplers4{};   // (their samplers'
 enum { kFigures, kGrow, kGround, kFill, kMark, kSpread, kWeight, kApply, kKeep, kGuidePasses };   // (fg_guide.comp's)
 Program guide_programs[kGuidePasses];
 bool guide_made = false;                  // (false: the made frame is left as it is)
+bool guide_lean = false;                  // (LEAN1: its grow pass goes by lines)
 Program swing_programs[4];                // (LSG5: fg_swing.comp's: now, then, made, keep)
 bool swing_made = false;
 enum { kSampBlack, kSampWhite, kSampEdge, kSamplers };
@@ -468,11 +474,17 @@ Load load4(Resources& res, const std::string& from) {
 bool load_helpers(const std::string& from, size_t file_bytes, size_t made, const char* kind) {
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     const VkDescriptorType I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    // (2026-12-25, LEAN1) the same four passes, their results to the bit, a thread for each place instead of each tile and lines instead of 27 reads a pixel
+    guide_lean = framegen_lean();
+    const BuiltinSpv grow = guide_lean ? BUILTIN_SPV(FG_GUIDE_GROW_LEAN_COMP_SPV) : BUILTIN_SPV(FG_GUIDE_GROW_COMP_SPV);
+    const BuiltinSpv ground = guide_lean ? BUILTIN_SPV(FG_GUIDE_GROUND_LEAN_COMP_SPV) : BUILTIN_SPV(FG_GUIDE_GROUND_COMP_SPV);
+    const BuiltinSpv fill = guide_lean ? BUILTIN_SPV(FG_GUIDE_FILL_LEAN_COMP_SPV) : BUILTIN_SPV(FG_GUIDE_FILL_COMP_SPV);
+    const BuiltinSpv mark = guide_lean ? BUILTIN_SPV(FG_GUIDE_MARK_LEAN_COMP_SPV) : BUILTIN_SPV(FG_GUIDE_MARK_COMP_SPV);
     guide_made = make_program(guide_programs[kFigures], BUILTIN_SPV_ARGS(FG_GUIDE_FIGURES_COMP_SPV), "main", {I, I, S, S}, sizeof(GuidePush)) &&
-                 make_program(guide_programs[kGrow], BUILTIN_SPV_ARGS(FG_GUIDE_GROW_COMP_SPV), "main", {I, I}, sizeof(GuidePush)) &&
-                 make_program(guide_programs[kGround], BUILTIN_SPV_ARGS(FG_GUIDE_GROUND_COMP_SPV), "main", {I, I, S, S, S}, sizeof(GuidePush)) &&
-                 make_program(guide_programs[kFill], BUILTIN_SPV_ARGS(FG_GUIDE_FILL_COMP_SPV), "main", {I, S}, sizeof(GuidePush)) &&
-                 make_program(guide_programs[kMark], BUILTIN_SPV_ARGS(FG_GUIDE_MARK_COMP_SPV), "main", {I, I, S, S, S, S, S}, sizeof(GuidePush), true) &&
+                 make_program(guide_programs[kGrow], grow.code, grow.size, "main", {I, I}, sizeof(GuidePush)) &&
+                 make_program(guide_programs[kGround], ground.code, ground.size, "main", {I, I, S, S, S}, sizeof(GuidePush)) &&
+                 make_program(guide_programs[kFill], fill.code, fill.size, "main", {I, S}, sizeof(GuidePush)) &&
+                 make_program(guide_programs[kMark], mark.code, mark.size, "main", {I, I, S, S, S, S, S}, sizeof(GuidePush), true) &&
                  make_program(guide_programs[kSpread], BUILTIN_SPV_ARGS(FG_GUIDE_SPREAD_COMP_SPV), "main", {I, S}, sizeof(GuidePush)) &&
                  make_program(guide_programs[kWeight], BUILTIN_SPV_ARGS(FG_GUIDE_WEIGHT_COMP_SPV), "main", {I, I, S, S, S, S, S, I}, sizeof(GuidePush), true) &&
                  make_program(guide_programs[kApply], BUILTIN_SPV_ARGS(FG_GUIDE_APPLY_COMP_SPV), "main", {I, I, S, S, S, S, S, S, I}, sizeof(GuidePush), true) &&
@@ -973,9 +985,9 @@ int guide_mode() {
     static const int mode = getenv("RX_VK_LOSSLESS_GUIDE") ? std::clamp(atoi(getenv("RX_VK_LOSSLESS_GUIDE")), 0, 2) : 1;
     return mode;
 }
-/// (2026-12-21, JL1) RX_VK_LOSSLESS_TRUST=0: as before. Close to the camera the game fades out what would fill the screen (Link when the
+/// (2026-12-21, JL1) RX_VK_LOSSLESS_TRUST=0: as before. Close to the camera the game fades out what would fill the screen (the hero when the
 /// camera is at his head, the walls of a hole he crawls through) and still writes it into its depth and motion: the guide moved the
-/// stone the pictures show by the motion of something they do not, the jelly near Link's head and in crawl spaces. With it on, the
+/// stone the pictures show by the motion of something they do not, the jelly near the hero's head and in crawl spaces. With it on, the
 /// guide holds the game's motion against what the two pictures show at each place, its light as bright, and leaves to Lossless
 /// Scaling what does not fit (fg_guide.comp fits); a figure's own motion likewise, in the light there
 bool trust_check() {
@@ -1089,7 +1101,12 @@ bool guide(VkCommandBuffer cmd, const Inputs& in) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, write);
         vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
-        vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+        if (which == kGrow && guide_lean) {   // (LEAN1: a group for each 64 pixels of a line, the lines across, then down)
+            if (turn & 1) vkCmdDispatch(cmd, (h + 63) / 64, w, 1);
+            else vkCmdDispatch(cmd, (w + 63) / 64, h, 1);
+        } else {
+            vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+        }
         barrier(cmd, kCompute, VK_ACCESS_2_SHADER_WRITE_BIT, kCompute | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                 kReadWrite | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
     };
@@ -1113,7 +1130,7 @@ bool lsg5() {
     return on;
 }
 /// From how far on a turn is too fast for the pictures alone. A stick's full turn carries what is far away over 0.06 of the picture's
-/// width from one frame to the next, at most 0.09; Link, whom the camera turns about, is lost between 0.095 and 0.107 (worked out on
+/// width from one frame to the next, at most 0.09; the hero, whom the camera turns about, is lost between 0.095 and 0.107 (worked out on
 /// scenes whose middle frame is known), and a 180 degree turn reaches 0.3
 constexpr float kSwing = 0.10f;
 /// How far the camera's turn carries what is far away across the middle of the picture from one frame to the next, as a part of the
@@ -1288,15 +1305,18 @@ Result generate(VkCommandBuffer cmd, const Inputs& in) {
                         chain.depth_then.image && chain.depth_of + 1 == in.sequence && swing_of(in) > kSwing;
     if (swings) {
         swing(cmd, in);
+        fg_async_mark(cmd, 0);   // (FGP1)
         chain.swung++;
     } else if (make) {
         {
             GprofSpan span(cmd, "lossless motion and frame");
             record(cmd, in, false, blocks);
         }
+        fg_async_mark(cmd, 0);   // (FGP1)
         guided = guide(cmd, in);
     }
     keep_depth(cmd, in);
+    if (make) fg_async_mark(cmd, 1);
     descriptors_disturbed();
     make ? chain.made++ : chain.held++;
     if (swings && chain.swung == 1)

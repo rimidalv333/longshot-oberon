@@ -16,7 +16,7 @@ constexpr uint64_t kMB = 1ull << 20;
 /// look. These are the sizes the Quality presets gave the cards they were for, which every card started on (Auto (this PC) at its
 /// tier): Minimum's 2.2 GB on 4 GB, Low's 3.6 on 6 (3.5), Balanced's 4.8 on 8 (4.67), High's 7.5 on 12 (7), Ultra's 11 on 16; and
 /// 6 GB on 10 GB, what the renderer's own rule gave those (5.8). The rest of the game's VRAM (render targets, mirrors, buffers,
-/// pipelines) is about the same on every card, ~3.5-3.8 GB in Hyrule Field, so a share alone could not be every preset's: 65% of
+/// pipelines) is about the same on every card, ~3.5-3.8 GB in the open field, so a share alone could not be every preset's: 65% of
 /// the allowance was 9.75 GB on 16 GB, and 5.1 GB on an 8 GB card whose driver allows nearly all of it, where 5.1 GB had the
 /// driver page VRAM out for good (an RTX 3060 Ti at 14 fps). By the card, not the allowance, the size is the same on Windows and
 /// Linux. The 75% is the presets' own clamp, for a card other programs already fill. Under 12 GB of RAM, on a card past Low

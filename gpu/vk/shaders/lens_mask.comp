@@ -1,6 +1,6 @@
 #version 450
 // (2026-12-03, LENS_FG1) Stamps stationary screen-space motion (0, 0) and near-plane depth onto pixels modified
-// by OoT's Lens of Truth eye pass (0xd547af983903a518). This keeps the purple eye ring & bright sparkles locked
+// by the game's magic lens eye pass (0xd547af983903a518). This keeps the purple eye ring & bright sparkles locked
 // cleanly in place for both the temporal upscaler and AMD FSR 3.1 FI, while FSR 3.1's own depth disocclusion
 // rejects ghost rings on the 60 fps moving 3D room right up to the eye border.
 layout(local_size_x = 8, local_size_y = 8) in;

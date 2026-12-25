@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cstdint>
 
+#include "fast_clock.h"
+
 namespace mkwvk::gpu_wait_stats {
 
 enum Kind { kFence, kTimeline, kIdle, kQuery, kCount };
@@ -26,7 +28,7 @@ inline thread_local unsigned depth = 0;
 
 struct Clock {
     static int64_t now() {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        return steady_ns();   // (TURBO5, CK1)
     }
 };
 

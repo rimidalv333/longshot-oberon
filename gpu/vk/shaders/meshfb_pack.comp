@@ -1,0 +1,228 @@
+#version 460
+// (2026-12-22, TURBO5 / FBATCH4) The mesh fallback's draws side by side in one records' buffer, the game's indirect ones among them. How
+// many mesh workgroups such a draw runs is known on the GPU alone (the game's culling wrote it), and how many records those then output
+// only once they have run. So the buffer is dealt out here (gpu/vk/fallback_pack.h has the whole of it), an invocation a draw:
+//   step 0, before the mesh stages: every draw's header, and to each indirect draw a slice: all its workgroups can fill at most where that
+//           fits for all of them, else shares by what they filled lately;
+//   step 1, after them, with two indirect draws or more: did any output more than its slice holds? The mesh stage has counted what it
+//           wanted to store, so now the sizes are exact: they are dealt again by those, and the same mesh stages run once more. If not,
+//           as nearly always, that second run has no workgroups.
+// A slot's head is the fallback's own header (emit_spirv.h, MESH_FALLBACK_*): vertexCount, instanceCount, firstVertex, firstInstance, the
+// allocator, and the mesh stage's dispatch. The mesh stage takes records from the allocator up and counts them in vertexCount, and the vertex
+// stage reads the record of its VertexIndex: a draw whose allocator and firstVertex both begin at n has its records from n on.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 16) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+layout(push_constant) uniform Push {
+    uint64_t arena;   // the records' buffer
+    uint64_t table;   // this batch, as the CPU wrote it
+    uint64_t told;    // a ring for the CPU's later frames: what the batch before this one came to (0: none)
+    uint step;
+    uint told_mask;   // (its entries less one)
+} pc;
+// (fallback_pack.h's: the words of a slot past the header, the arena's after the slots, the table's, a told entry's)
+const uint kMost = 16u, kSlot = 16u, kTask = 8u, kEnd = 11u, kWanted = 12u, kFlags = 13u, kUsed = 14u;
+const uint kTag = kMost * kSlot;   // (this batch's number, its complement, its draws)
+const uint kRows = 8u, kRow = 8u, kIndirect = 1u, kTasks = 2u;
+const uint kTold = 40u;
+const uint kAgain = 1u, kCut = 2u;
+const uint kCapacity = 65535u;     // (MESH_FALLBACK_CAPACITY: a workgroup past it outputs nothing)
+
+shared uint sh_most[kMost];      // (step 0: a draw's words at most; step 1: the records it wanted)
+shared float sh_likely[kMost];   // (step 0: its words by what it came to lately)
+shared uint sh_words[kMost], sh_one[kMost], sh_groups[kMost];   // (step 1: a record's words, a workgroup's at most, its workgroups)
+shared uint sh_again;
+
+void head(Words a, uint h, uint record, uint groups) {
+    a.w[h] = 0u;
+    a.w[h + 1u] = 1u;
+    a.w[h + 2u] = record;
+    a.w[h + 3u] = 0u;
+    a.w[h + 4u] = record;
+    a.w[h + 5u] = groups;
+    a.w[h + 6u] = 1u;
+    a.w[h + 7u] = 1u;
+}
+/// The first record of the slot at h that begins at word `at` or after it
+uint record_from(uint h, uint words, uint at) { return (at - (h + 8u) + words - 1u) / words; }
+
+/// What the batch before this one came to, from its heads, which nothing has touched since (else its number is not whole)
+void tell(Words a, uint i) {
+    const uint seq = a.w[kTag], whole = a.w[kTag + 1u], n = a.w[kTag + 2u], h = i * kSlot;
+    if ((seq ^ whole) != 0xffffffffu || n > kMost) return;
+    Words t = Words(pc.told + uint64_t(seq & pc.told_mask) * uint64_t(kTold * 4u));
+    if (i < n) {
+        const uint flags = a.w[h + kFlags], used = a.w[h + kUsed];
+        t.w[4u + i * 2u] = flags != 0u ? used : a.w[h + 4u] - a.w[h + 2u];   // (the records it wanted to store)
+        t.w[5u + i * 2u] = a.w[h + kWanted] | flags << 24;                   // (its workgroups)
+    }
+    if (i == 0u) {
+        t.w[0] = seq;
+        t.w[1] = n;
+    }
+}
+
+void deal(Words a, Words t, uint i) {
+    const uint n = min(t.w[0], kMost), first = t.w[1], end = t.w[2], area = end - first;
+    const uint h = i * kSlot, r = kRows + i * kRow;
+    uint kind = 0u, words = 1u, wanted = 0u;
+    if (i < n) {
+        kind = t.w[r];
+        words = t.w[r + 1u];
+        const uint one = t.w[r + 2u], groups = t.w[r + 3u];
+        uint count = groups;
+        if ((kind & kIndirect) != 0u) count = min(Words(packUint2x32(uvec2(t.w[r + 6u], t.w[r + 7u]))).w[0], groups);
+        if ((kind & (kIndirect | kTasks)) == kIndirect) wanted = count;
+        else {   // (its place known: the CPU's)
+            head(a, h, t.w[r + 4u], (kind & kTasks) != 0u ? 0u : count);
+            a.w[h + kEnd] = end;
+        }
+        a.w[h + kTask] = (kind & kTasks) != 0u ? count : 0u;
+        a.w[h + kTask + 1u] = 1u;
+        a.w[h + kTask + 2u] = 1u;
+        a.w[h + kWanted] = count;
+        a.w[h + kFlags] = 0u;
+        // (its most: and what its first record may be moved by, to lie a whole number of records past its header)
+        sh_most[i] = wanted == 0u ? 0u : wanted > area / one ? area : min(wanted * one + words - 1u, area);
+        sh_likely[i] = min(float(wanted) * float(max(t.w[r + 5u], 1u)), float(area) * 0.5);   // (one not seen yet leaves the others theirs)
+    } else {
+        sh_most[i] = 0u;
+        sh_likely[i] = 0.0;
+    }
+    barrier();
+    if (i < n && (kind & (kIndirect | kTasks)) == kIndirect) {
+        uint sum = 0u, before = 0u;
+        for (uint k = 0u; k < n; k++) {
+            const uint m = sh_most[k];
+            if (k < i) before += m;
+            sum += m;
+        }
+        uint mine = sh_most[i];
+        if (sum > area) {   // (not all of them at their most: those whose share is more than that get it, the others what is left)
+            uint full = 0u, left = area;
+            float scale = 0.0;
+            for (uint turn = 0u; turn < 4u; turn++) {
+                float all = 0.0;
+                for (uint k = 0u; k < n; k++)
+                    if ((full >> k & 1u) == 0u) all += sh_likely[k];
+                if (all <= 0.0) break;
+                scale = float(left) * 0.999 / all;
+                uint now = full;
+                for (uint k = 0u; k < n; k++) {
+                    const uint m = sh_most[k];
+                    if ((full >> k & 1u) == 0u && float(m) <= sh_likely[k] * scale) {
+                        now |= 1u << k;
+                        left -= m;
+                    }
+                }
+                if (now == full) break;
+                full = now;
+            }
+            before = 0u;
+            for (uint k = 0u; k <= i; k++) {
+                const uint m = sh_most[k];
+                const uint gets = (full >> k & 1u) != 0u ? m : min(m, uint(sh_likely[k] * scale));
+                if (k < i) before += gets;
+                else mine = gets;
+            }
+        }
+        const uint at = first + min(before, area);
+        head(a, h, record_from(h, words, at), wanted);
+        a.w[h + kEnd] = at + min(mine, end - at);
+    }
+    if (i == 0u) {
+        a.w[kTag] = t.w[3];
+        a.w[kTag + 1u] = ~t.w[3];
+        a.w[kTag + 2u] = n;
+    }
+}
+
+void check(Words a, Words t, uint i) {
+    const uint n = min(t.w[0], kMost), end = t.w[2];
+    const uint h = i * kSlot, r = kRows + i * kRow;
+    const bool ours = i < n && (t.w[r] & (kIndirect | kTasks)) == kIndirect;
+    if (i == 0u) sh_again = 0u;
+    barrier();
+    uint words = 1u;
+    if (ours) {
+        words = t.w[r + 1u];
+        const uint record = a.w[h + 2u], from = h + 8u + record * words, to = a.w[h + kEnd], used = a.w[h + 4u] - record;
+        if (used > (to > from ? (to - from) / words : 0u)) atomicOr(sh_again, 1u);
+        sh_most[i] = used;
+        sh_words[i] = words;
+        sh_one[i] = t.w[r + 2u];
+        sh_groups[i] = a.w[h + kWanted];
+    } else {
+        sh_words[i] = 0u;
+    }
+    barrier();
+    if (!ours) return;
+    if (sh_again == 0u) {
+        a.w[h + 5u] = 0u;
+        return;
+    }
+    // (every draw as many records as it wanted. If that is more than there is, those that want more than an even share of what the smaller ones
+    // leave are cut to it: the others are whole, and lie first. The last cut has all that is left, which its mesh stage sees to itself, as a draw
+    // alone; one before it runs as many workgroups as are sure to fit)
+    const uint area = end - t.w[1];
+    uint need[kMost], sum = 0u, many = 0u, cut = 0u, share = 0u;
+    for (uint k = 0u; k < n; k++) {
+        const uint w = sh_words[k];
+        need[k] = w == 0u ? 0u : sh_most[k] > area / w ? area + 1u : sh_most[k] * w + w;   // (a record more: its first lies a whole number past its header)
+        sum += need[k];
+        if (w == 0u) continue;
+        cut |= 1u << k;
+        many++;
+    }
+    if (sum <= area) cut = 0u;
+    uint left = area;
+    while (cut != 0u) {
+        share = left / many;
+        uint now = cut;
+        for (uint k = 0u; k < n; k++) {
+            if ((cut >> k & 1u) == 0u || need[k] > share) continue;
+            now &= ~(1u << k);
+            left -= need[k];
+            many--;
+        }
+        if (now == cut) break;
+        cut = now;
+    }
+    uint at = t.w[1];
+    for (uint k = 0u; k < 2u * n; k++) {   // (the whole ones, then the cut)
+        const uint j = k < n ? k : k - n, w = sh_words[j];
+        if (w == 0u || ((cut >> j & 1u) != 0u) != (k >= n)) continue;
+        const uint hj = j * kSlot, record = record_from(hj, w, at), from = hj + 8u + record * w;
+        uint groups = sh_groups[j], flags = kAgain, to = from + sh_most[j] * w;
+        if (k >= n) {
+            flags |= kCut;
+            to = end;
+            if (cut >> j != 1u) {
+                groups = min(groups, (share > w ? share - w : 0u) / sh_one[j]);
+                to = from + groups * sh_one[j];
+            }
+        }
+        if (j == i) {
+            head(a, h, record, groups);
+            a.w[h + kFlags] = flags;
+            a.w[h + kUsed] = sh_most[j];
+            a.w[h + kEnd] = to;
+            return;
+        }
+        at = to;
+    }
+}
+
+void main() {
+    const uint i = gl_LocalInvocationID.x;
+    Words a = Words(pc.arena);
+    Words t = Words(pc.table);
+    if (pc.step == 0u) {
+        if (pc.told != 0ul) tell(a, i);
+        barrier();   // (the last batch's number is read before this one's is written)
+        deal(a, t, i);
+    } else {
+        check(a, t, i);
+    }
+}

@@ -43,6 +43,7 @@
 #include "sparse_mirror.h"
 #include "linux_pressure.h"
 #include "page_marks.h"   // (wb_ever: invalidate_quick)
+#include "spirv_lean.h"   // (TURBO11, GM1: the page table as the leaner shaders read it)
 #include "page_table_census.h"   // (the page table's windows, and the census of the pools outside them)
 #include <atomic>
 #include <unordered_set>
@@ -58,18 +59,23 @@
 #include "shaders/wb_diff_comp_spv.h"
 #include "shaders/late_fix_comp_spv.h"
 #include "vram_pressure.h"
+#include "turbo_switches.h"   // (TURBO1)
+#include "auto_diag.h"      // (TURBO5, DIAG1)
+#include "console_order.h"    // (TURBO5, CO1: RX_VK_OVERLAP2=4's rules)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
 #include "vk_draw.h"   // (extern_guarded_shader_module, extern_guarded_compute)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
-extern "C" int hos_oot_menu_open(void);   // (2026-12-02, IMPORT_EVICT_FIX: host/oot_menu.c, pause/panel menu)
-extern "C" int hos_oot_menu_pages(void);  // (2026-12-03, MC1: that, or a page opened from it: the save files' lists)
+extern "C" int hos_game_menu_open(void);   // (2026-12-02, IMPORT_EVICT_FIX: host/game_menu.c, pause/panel menu)
+extern "C" int hos_game_menu_pages(void);  // (2026-12-03, MC1: that, or a page opened from it: the save files' lists)
 #ifdef __PROSPERO__
 extern "C" int hos_ps5_commit_now(void* addr, size_t size);   // (host/ps5/win32_ps5.c)
 extern "C" void hos_ps5_unpin_later(const void* addr, size_t size);   // (PIN1: its counterpart, 10 s after an import's memory is freed)
 extern "C" uint64_t hos_ps5_direct_room(void);                // (host/ps5/win32_ps5.c: the title's free direct memory)
 extern "C" int hos_ps5_mem_emergency(void);                   // (host/ps5/win32_ps5.c: the memory guard's emergency)
+extern "C" int64_t hos_peek_written_in(const uint64_t (*ranges)[2], int n, uint32_t* pages, int64_t cap);   // (TURBO6, D2: host/rx_backend.c)
+extern "C" int hos_gpu_guest_ranges(uint64_t (*out)[2], int max);   // (TURBO6, CW1: host/nvdrv.c)
 namespace mkwvk {
 uint64_t ps5_tex_reserve();   // (vk_texture.cpp: what is kept free for the game)
 uint64_t ps5_evict_band();    // (vk_texture.cpp: the band over it, BE1)
@@ -113,7 +119,7 @@ struct Pool {
     // given back and made again left cyan in play and over the Start menu (RX 5500M, gone with RX_VK_MIRROR_KEEP=1); kept too)
     bool gpu_written = false;
     bool inherit_lost = false;   // (retired, and the pool that took it in made no mirror in time to copy its GPU contents)
-    // (EvilOOT) retired with its mirror on: the pool that took it in copies the GPU's contents from it when its own mirror is
+    // (EvilO) retired with its mirror on: the pool that took it in copies the GPU's contents from it when its own mirror is
     // made (mirror_make), and until then the mirror stays (mirrors_give_back)
     bool inherit_pending = false;
     uint64_t retired_epoch = 0;
@@ -258,7 +264,7 @@ constexpr VkBufferUsageFlags kUsage =
 // and /dev/udmabuf makes a dma-buf of a range of it, which the device imports like any other. The pages are the same ones
 // the game reads and writes (nothing is copied), pinned once when it is made. A host-pointer import (VK_EXT_external_memory_host)
 // is a userptr buffer object to amdgpu, whose pages the kernel looks up again at every command submission, and RADV puts every
-// buffer object in every submission: with ~1.5 GB of pools imported that was 15-45 ms a submission in Kokiri Forest,
+// buffer object in every submission: with ~1.5 GB of pools imported that was 15-45 ms a submission in the first forest,
 // 3-8 fps with 11 ms of GPU work. A pool larger than udmabuf's size limit (/sys/module/udmabuf/parameters/size_limit_mb,
 // 64 MB unless raised) is made of several dma-bufs of at most that size, bound one after another into a sparse buffer, so the
 // pool is still one buffer with one device address and nobody has to raise the limit. RX_VK_NO_DMABUF=1: host pointers only,
@@ -401,7 +407,7 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
         // and one with no flags, and refuses the first: VK_ERROR_OUT_OF_DEVICE_MEMORY for every pool, the sparse ones unbound,
         // and its kernel module logs "NVRM: memMap_IMPL: CPU mapping not supported for addressSpace: 0x1" at each start. Every
         // pool was a host-pointer import after all, which on NVIDIA is not slow, so the attempt is not made there. RTX 4090,
-        // 615.78.08, Kokiri Forest uncapped, two runs each in turn: 81.3 and 80.4 fps with the attempt, 81.5 and 79.6 without
+        // 615.78.08, the first forest uncapped, two runs each in turn: 81.3 and 80.4 fps with the attempt, 81.5 and 79.6 without
         // it, no difference beyond the 1 to 2 % between identical runs)
         const bool nvidia = dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
         if (fd >= 0 && dev.dma_buf_import && vkGetMemoryFdPropertiesKHR && !nvidia) dmabuf_dev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
@@ -620,6 +626,11 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
 uint64_t* guest_pages = nullptr;
 uint64_t guest_pages_address = 0;
 VkBuffer guest_pages_buffer = VK_NULL_HANDLE;
+// (2026-12-24, TURBO11 / GM1: spirv_lean.h) a page mapped nowhere: a page of zeros, not 0, so that a load through a pointer needs no branch. The loads that test for
+// 0 read the zeros there. The entry past the windows' leads to a page of its own, never written: the other might be, by an 8 or 16 bit store the culling makes to
+// an address mapped nowhere (left out before), and is cleared at every recording's begin
+uint64_t guest_pages_none = 0;
+uint8_t* guest_pages_none_at = nullptr;
 // (longshot, 11-07) A change to the table made while a submission is recorded goes into that submission's upload commands, after
 // the mirror copies it records there, instead of into the table at once: the table is read by the GPU, and work submitted
 // before (still running, or queued) read the new entries early. A pool's range zeroed at its merge read as unmapped (zero
@@ -632,7 +643,7 @@ thread_local bool table_defer = false;
 void guest_pages_set(uint64_t lo, uint64_t hi, uint64_t address) {
     if (!guest_pages) return;
     // (on by default since 11-08: 14 of 14 starts without the device lost, against ~1 in 7 written at once; one-frame flashes
-    // 0-1 bright / 4 dark in two 40 s Kokiri runs, as many as without it, and the same fps. One earlier run with 21 dark ones was
+    // 0-1 bright / 4 dark in two 40 s the first forest runs, as many as without it, and the same fps. One earlier run with 21 dark ones was
     // the runs' spread, not this. RX_VK_TABLE_NOW=1: written at once, as before)
     static const bool now = env_on("RX_VK_TABLE_NOW");
     // (two windows, as spirv_emit_context.cpp reads them: page_table_census.h)
@@ -645,16 +656,17 @@ void guest_pages_set(uint64_t lo, uint64_t hi, uint64_t address) {
             table_pending.push_back({first, count, at});
             continue;
         }
-        for (uint64_t i = 0; i < count; i++) guest_pages[first + i] = at ? at + (i << 12) : 0;
+        for (uint64_t i = 0; i < count; i++) guest_pages[first + i] = at ? at + (i << 12) : guest_pages_none;
     }
 }
 void memory_table_begin() {
     if (!table_pending.empty()) {   // (left by a recording that never ended: written now)
         table_defer = false;
         for (const TableRun& r : table_pending)
-            for (uint64_t i = 0; i < r.count; i++) guest_pages[r.first + i] = r.address ? r.address + (i << 12) : 0;
+            for (uint64_t i = 0; i < r.count; i++) guest_pages[r.first + i] = r.address ? r.address + (i << 12) : guest_pages_none;
         table_pending.clear();
     }
+    if (guest_pages_none_at) std::memset(guest_pages_none_at, 0, 0x1000);
     table_defer = guest_pages != nullptr;
 }
 // (at the end of the recording's uploads: the changes, the last one for each page, as transfers into the table; the
@@ -686,7 +698,7 @@ bool memory_table_flush() {
             const size_t before = batch.size();
             if (before + n > batch.capacity())
                 batch.reserve(std::min<size_t>(8192, std::max(before + n, batch.capacity() * 2)));
-            batch.resize(before + n);   // zero mappings stay zero
+            batch.resize(before + n, guest_pages_none);   // (GM1: what is mapped nowhere)
             if (r.address) {
                 const uint64_t address = r.address + ((first - r.first) << 12);
                 for (size_t i = 0; i < n; ++i) batch[before + i] = address + ((uint64_t)i << 12);
@@ -740,11 +752,15 @@ uint64_t memory_guest_pages() {
     static bool tried = false;
     if (tried) return guest_pages_address;
     tried = true;
-    if (env_on("RX_VK_NO_FOLLOW")) return 0;   // (on: Kokiri's lighting. The menus' blank text was the rule in graphics stages, now compute only)
+    if (env_on("RX_VK_NO_FOLLOW")) return 0;   // (on: the first forest's lighting. The menus' blank text was the rule in graphics stages, now compute only)
     VkBuffer b = VK_NULL_HANDLE;
     VmaAllocation a = nullptr;
     void* mapped = nullptr;
-    const uint64_t bytes = kPageTableEntries * 8;
+#ifdef __PROSPERO__
+    static_assert(spirv_lean::kMiss == kPageTableEntries && kPageWindows[0].bytes == 8ull << 30 && kPageWindows[1].bytes == 4ull << 30 &&
+                  kPageWindows[1].first == 2ull << 20 && spirv_lean::kLow == kPageWindows[0].base >> 32 && spirv_lean::kHigh == kPageWindows[1].base >> 32);
+#endif
+    const uint64_t bytes = kPageTableEntries * 8 + 0x4000;   // (GM1: and the entry past them, and the two pages of zeros)
     if (!create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                        true, b, a, &mapped, true) || !mapped) {
         logf("vk: no page table of guest memory: pointers in no bound buffer read as 0");
@@ -756,6 +772,10 @@ uint64_t memory_guest_pages() {
     guest_pages_address = vkGetBufferDeviceAddress(dev.device, &da);
     guest_pages_buffer = b;
     std::lock_guard pk(pools_mu);
+    guest_pages_none = (guest_pages_address + kPageTableEntries * 8 + 8 + 0xfff) & ~0xfffull;
+    std::fill_n((uint64_t*)mapped, kPageTableEntries, guest_pages_none);
+    ((uint64_t*)mapped)[kPageTableEntries] = guest_pages_none + 0x1000;
+    guest_pages_none_at = (uint8_t*)mapped + (guest_pages_none - guest_pages_address);
     guest_pages = (uint64_t*)mapped;
     for (auto& kv : imported) guest_pages_set(kv.second.lo, kv.second.hi, kv.second.address);
     logf("vk: page table of guest memory at %#llx (%zu pools)", (unsigned long long)guest_pages_address, imported.size());
@@ -1005,8 +1025,10 @@ void memory_gpu_writes_begin() {
     gpu_writes.resize(kept);
     gpu_writes_lo = lo, gpu_writes_hi = hi, gpu_writes_value = 0;
 }
+void note_overlap_gpu_write();   // (TURBO1 Phase 2, defined with mem_rec_part below)
 void memory_gpu_writes_note(uint64_t guest, uint64_t size) {
-    static const bool on = uniform_snapshot_on();
+    static const bool on = uniform_snapshot_on() || turbo::overlap2_mode() > 0;
+    if (guest && size) note_overlap_gpu_write();
     if (!on || !guest || !size || par_active.load(std::memory_order_relaxed)) return;
     uint64_t lo = guest, hi = guest + size;
     gpu_writes_lo = std::min(gpu_writes_lo, lo), gpu_writes_hi = std::max(gpu_writes_hi, hi);
@@ -1651,7 +1673,7 @@ struct SubmittedPage {   // (a page no capture holds, as of pgen and view: the r
 // (longshot) 32 of them a thread, by page: a handle program reads a uniform word on one page and a storage buffer word on
 // another, and with one page kept nearly every read missed and took pools_mu (program_for's answer handles). A page a
 // capture holds is not kept: its words are copied from the capture under pools_mu at each read, not the whole 4 KB page
-// into a copy of the thread's own (that copy was a third of the replay's thread in Kokiri Forest on NVIDIA Linux)
+// into a copy of the thread's own (that copy was a third of the replay's thread in the first forest on NVIDIA Linux)
 constexpr int kSubmittedPages = 32;
 thread_local SubmittedPage submitted_pages[kSubmittedPages];
 // (RX_VK_SUBMITTED_PAGES=1: one slot, every page in it, as before #1762)
@@ -1660,15 +1682,36 @@ inline SubmittedPage& submitted_page_for(uint64_t page) {   // (a page and its n
     return submitted_pages[one ? 0 : (page + (page >> 5) * 13) & (kSubmittedPages - 1)];
 }
 
+/// (2026-12-22, TURBO5 / CO2) RX_VK_CO_LIVE (with RX_VK_OVERLAP2=4; =0 off): the replay reads the game's memory as it is, and the submits'
+/// captures keep the list of the pages written, not copies of them. A capture stood in for the console's timing: the game went
+/// on writing while the replay was behind, and a read as submitted found the bytes as they were. In the console's order
+/// (console_order.h) the game starts a frame only once the GPU has finished the one before the last, so what the replay reads for the frame in flight
+/// is not written again until that frame is done, as on the console, whose GPU reads it then; the GPU here has read all of it in place all
+/// along. It spares the replay's thread a look-up under pools_mu for each such read (turbo4.log: 1,700 a frame) and
+/// some 25 kept captures (108-140 MB)
+namespace { bool mirror_on(); }   // (below)
+bool co_live() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_CO_LIVE");
+        const char* par = getenv("RX_VK_PARALLEL");
+        const bool v = turbo::console_order() && replay_render_thread_on() && !mirror_on() && !(par && atoi(par) >= 2) && !(e && env_value_off(e));
+        if (turbo::console_order())
+            logf("vk: the replay reads the game's memory %s (CO2, RX_VK_CO_LIVE)", v ? "as it is, as the GPU does; captures list pages, no copies"
+                                                                                  : "as submitted, from the captures' copies");
+        return v;
+    }();
+    return on && !auto_diag::held(auto_diag::kLive);   // (DIAG1: off for a comparison's other half)
+}
+bool memory_live_reads() { return co_live(); }
 void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot);   // (pools_mu held: the late pages' fix, below)
 bool late_defer_any();   // (pools_mu held: RX_VK_LATE_DEFER, below)
-void late_defer_cpu_read(uint32_t page, uint32_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map);
+void late_defer_cpu_read(uint32_t page, uint32_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map, uint64_t lo, uint64_t hi);
 namespace {
 /// 0: unreadable, 1: already read, 2: look in the capture under pools_mu. For a validated
 /// single physical page, live points to the fallback and the destination has not been touched.
 int submitted_read_unlocked(uint64_t gpu, void* dst, uint64_t n, uint64_t& guest, const uint8_t*& live) {
     live = nullptr;
-    if (!n || !capture_on() || !captures_seen.load(std::memory_order_relaxed)) return host->gpu_read(gpu, dst, n);
+    if (!n || !capture_on() || !captures_seen.load(std::memory_order_relaxed) || co_live()) return host->gpu_read(gpu, dst, n);
     guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
     const uint64_t limit = std::min<uint64_t>(host->guest_size(), kPages << kPageShift);
     if (!guest || guest >= limit || (gpu < (1ull << 40) && n > limit - guest))
@@ -1698,8 +1741,8 @@ int64_t submitted_read_locked(uint64_t guest, void* dst, uint64_t n) {
         auto b = cap_bufs.find(e.gen);
         if (b == cap_bufs.end() || !b->second.map) continue;
         late_fix_cpu_read((uint32_t)page, b->second.buffer, (uint8_t*)b->second.map + (uint64_t)e.slot * 4096);
-        if (late_defer_any()) late_defer_cpu_read((uint32_t)page, e.gen, e.slot, b->second.alloc, (uint8_t*)b->second.map);
         const uint64_t a = std::max(page << kPageShift, guest), z = std::min((page + 1) << kPageShift, guest + n);
+        if (late_defer_any()) late_defer_cpu_read((uint32_t)page, e.gen, e.slot, b->second.alloc, (uint8_t*)b->second.map, a, z);
         std::memcpy((uint8_t*)dst + (a - guest), (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096 + (a - (page << kPageShift)), z - a);
         from++;
     }
@@ -1749,6 +1792,17 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     if (!from && live) std::memcpy(dst, live, n);
     submitted_read_counted(1, from);
     return true;
+}
+// (TURBO1 Phase 1) Lock-free / mutation-free submitted read for parallel pre-resolve workers.
+// Returns false if a capture overlay lookup under pools_mu would be needed (caller falls back to serial).
+bool memory_read_as_submitted_readonly(uint64_t gpu, void* dst, uint64_t n) {
+    if (!n) return true;
+    if (!capture_on() || !captures_seen.load(std::memory_order_relaxed))
+        return host->gpu_read(gpu, dst, n) != 0;
+    uint64_t guest = 0;
+    const uint8_t* live = nullptr;
+    const int r = submitted_read_unlocked(gpu, dst, n, guest, live);
+    return r == 1;
 }
 /// Several replay reads at once (a draw's uniform ranges, uniform_range): each as memory_read_as_submitted, with pools_mu
 /// taken once for all of them that need the captures, not once for each. The lock and its release were two thirds of a
@@ -1907,7 +1961,7 @@ struct WbPages {
 } wb_pages;
 // (longshot) and the part of that submission the write-back was recorded in (vk_replay.cpp's Recording::part), for a page
 // written back from its mirror: a submission is recorded in parts of ~120 draws (maybe_split), each part's end copies back
-// what the GPU wrote in it, and the CPU's read needs that part done, not the submission's last one. Hyrule Field: the
+// what the GPU wrote in it, and the CPU's read needs that part done, not the submission's last one. The open field: the
 // readbacks waited 5.5 ms a frame for last parts, the GPU's whole frame. 0 for a page written in place (note_direct_write:
 // no mirror; the later parts of its submission may still read or write it in guest memory, so the read waits for all of it).
 // A page's part is replaced with its value, by every note: the two are of the same write
@@ -1922,7 +1976,7 @@ PageMarks<kPages, kChunkPages> wb_ever;
 // (RX_VK_LOG_RB_WRITERS, diagnostics: set once it is on) each range noted, to rb_page_note (below, with the writers it keeps)
 void (*wb_writers_hook)(uint64_t lo, uint64_t hi, uint64_t value, uint64_t part) = nullptr;
 // (WS1, 2026-11-24: Longshot #2366, nightly-786) The bytes a write-back covers on a page it covers only in part, for a CPU
-// read's wait (memory_writeback_value). OoT keeps its culling tables double-buffered, two slots back to back of 0x9b040,
+// read's wait (memory_writeback_value). The game keeps its culling tables double-buffered, two slots back to back of 0x9b040,
 // 0x44b040, 0x8b040 and 0x1b580 bytes, none a whole number of pages: the slots' seam is one page. The GPU's write of this
 // frame's slot noted that page with the current part, and the CPU's read of the other slot, last frame's and long written,
 // waited for it (upstream, the Market at 4K: ~10,700 reads of each table each waited, not one byte changed by the wait,
@@ -2071,7 +2125,7 @@ uint64_t memory_writeback_value(uint64_t guest, uint64_t size, bool* ever, uint6
 /// buffer comes from a pool that cycles through some thirty buffers (cap_bufs, cap_free): memory last written several
 /// frames ago, in no cache by now. A plain store reads each line before it overwrites it (the read for ownership: the
 /// copy asks for twice the memory traffic it needs), and the copy then stays in the caches, where nothing reads it
-/// again: the GPU takes the buffer from memory, and ~28 MB a frame (Kokiri Forest: ~5 MB a submit, six submits) went
+/// again: the GPU takes the buffer from memory, and ~28 MB a frame (the first forest: ~5 MB a submit, six submits) went
 /// through the L3, pushing the game's own data out of it. A non-temporal store writes the line straight to memory
 /// through the write-combining buffers: no read, nothing in the caches. Whole 64-byte lines only: the head up to the
 /// destination's next line and the tail are plain copies. A fault on the source (a page unmapped meanwhile) leaves
@@ -2280,7 +2334,7 @@ void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uin
     copy_split(w, n);
 }
 /// (longshot) n 4 KB copies on the capture's copy helpers too: the texture shadow's (take_capture), thousands of pages a submit
-/// for OoT's game thread, which copied them one after another
+/// for the game's game thread, which copied them one after another
 void copy_pairs(const CopyPair* pairs, int64_t n) {
     CopyPart w{nullptr, 0, n, nullptr, nullptr};
     w.pairs = pairs;
@@ -2355,14 +2409,14 @@ std::unique_ptr<Capture> capture_make() {
     if (n > 0) early_check_cpu_pages(pages, n, false, 0);   // (longshot #977, RX_VK_LOG_EARLY_CHECK: the CPU's writes)
     const auto t_scan = std::chrono::steady_clock::now();
     // (longshot) A page the CPU wrote that a submission still on the GPU writes back: the copy waits for that write-back.
-    // OoT's exposure meter page is written by both: the GPU adds the frame's light into it and the CPU sets the sums back to
+    // The game's exposure meter page is written by both: the GPU adds the frame's light into it and the CPU sets the sums back to
     // 0 and fills in the rest. The CPU runs a frame ahead, and a copy taken before the write-back had landed had the GPU's
     // words from the frame before; the mirror sync of the page put them back over the GPU's newer ones, and the exposure
-    // stepped for a frame (one-frame flashes, 40-120 a minute in Kokiri Forest). Only the copies of such pages wait, for the
+    // stepped for a frame (one-frame flashes, 40-120 a minute in the first forest). Only the copies of such pages wait, for the
     // last submission writing them back: not every frame's present. That wait held the game's thread (~8% of its time at a
 // ~2150-draw scene), so those pages are copied again by the replay, before it uses this capture, once the submission is
 // done: the replay waits instead, while the game goes on. RX_VK_CAPTURE_WAIT=1: the game's thread waits, 0: no wait
-    if (n > 0) {
+    if (n > 0 && !co_live()) {
         static const int cap_wait = getenv("RX_VK_CAPTURE_WAIT") ? atoi(getenv("RX_VK_CAPTURE_WAIT")) : 2;
         uint64_t v = 0;
         if (cap_wait) {
@@ -2384,7 +2438,7 @@ std::unique_ptr<Capture> capture_make() {
     if (n > 0) shadow_written(pages, n);
     if (n > 0) {
         c->pages.assign(pages, pages + n);
-        if ((uint64_t)n * 4096 <= (256ull << 20) &&   // (a load writes more: those are read later, as before)
+        if (!co_live() && (uint64_t)n * 4096 <= (256ull << 20) &&   // (a load writes more: those are read later, as before)
             cap_buf_get((uint64_t)n * 4096, c->buffer, c->alloc, c->map, c->bsize)) {
             static thread_local std::vector<uint8_t> ok;
             ok.assign((size_t)n, 0);
@@ -2466,6 +2520,52 @@ const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged() {
     }
     return merged;
 }
+// ---- (2026-12-22, TURBO6 / CW1) the same, looked for on the thread that submits ----
+// The collection above reads a mark for every 4 KB page the GPU can reach, 1.2 MB of them, at each of a frame's six submits: 2.7 % of the
+// render thread's time (turbo5's samples), and most of it caches it shares with nobody. It finds the same pages where the submit is
+// made: the game's presenting thread, which waits most of the frame. Only the ranges no capture takes are looked at there (what lies in
+// a capture's range is that capture's, or the next one's), so nothing is marked again; what is written after the submit is the next
+// submit's. RX_VK_COLLECT_AHEAD=0: as before
+bool memory_collect_ahead(std::vector<uint32_t>& out) {
+    static const bool on = [] { const char* e = getenv("RX_VK_COLLECT_AHEAD"); return e && *e ? !env_value_off(e) : turbo::on(); }();
+    static const bool checked = getenv("RX_VK_LOG_EARLY_CHECK") != nullptr;   // (it counts the collection's own passes)
+    if (!on || checked || !host->collect_written_in || !captures_seen.load(std::memory_order_relaxed)) return false;
+    static thread_local std::vector<std::pair<uint64_t, uint64_t>> taken;       // (the captures' ranges, as rest was made from them)
+    static thread_local std::vector<std::array<uint64_t, 2>> all, rest;         // (every range the GPU reaches; less the captures')
+    const auto& cap = capture_ranges_merged();
+    if (cap.empty()) return false;
+    static thread_local std::vector<std::array<uint64_t, 2>> now(4096);
+    const int n = hos_gpu_guest_ranges(reinterpret_cast<uint64_t(*)[2]>(now.data()), (int)now.size());
+    if (n <= 0) return false;
+    if (rest.empty() || taken != cap || all.size() != (size_t)n || std::memcmp(all.data(), now.data(), (size_t)n * sizeof now[0])) {
+        taken = cap, all.assign(now.begin(), now.begin() + n), rest.clear();
+        size_t k = 0;
+        for (const auto& [lo0, hi] : all) {   // (both lists sorted and merged. The captures' ranges by whole pages, as they are collected)
+            uint64_t lo = lo0;
+            while (k && cap[k - 1].second > lo) k--;
+            while (k < cap.size() && ((cap[k].second + 4095) & ~4095ull) <= lo) k++;
+            for (size_t i = k; i < cap.size() && cap[i].first < hi && lo < hi; i++) {
+                const uint64_t a = cap[i].first & ~4095ull, b = (cap[i].second + 4095) & ~4095ull;
+                if (a > lo) rest.push_back({lo, a});
+                lo = std::max(lo, b);
+            }
+            if (lo < hi) rest.push_back({lo, hi});
+        }
+    }
+    uint32_t* pages = nullptr;
+    const int64_t got = rest.empty() ? 0 : host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(rest.data()), (int)rest.size(), &pages);
+    out.assign(pages, pages + std::max<int64_t>(got, 0));
+    if (pages) host->free_pages(pages);
+    return true;
+}
+void memory_collect_apply(const std::vector<uint32_t>& pages) {   // (the replay's thread, in the order of the submits)
+    if (pages.empty()) return;
+    const uint32_t g = ++gen_now;
+    for (const uint32_t p : pages) stamp_page(p, g);
+    pages_collected += (uint64_t)pages.size();
+    cap_view_bump();
+    shadow_written_collected(pages.data(), (int64_t)pages.size());
+}
 // (longshot) see vk_internal.h. Raised where a recording gets a read of guest memory itself, at the GPU's time: a pool
 // bound with no mirror (gpu_buffer_bind), a mirror's dirty pages no capture holds (mirror_sync), a mirror's first copy,
 // and the pool handed out whole (gpu_buffer: a large texture unswizzled on the GPU, a texel buffer's view). With all
@@ -2481,14 +2581,23 @@ const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged() {
 //    pool's own address): no call of ours is made for those reads.
 // Both are as they were before a value's recording became its last part's (v2.0.14 and before)
 namespace {
-std::atomic<uint64_t> mem_rec_part{0}, mem_in_place_part{0};
+std::atomic<uint64_t> mem_rec_part{0}, mem_in_place_part{0}, mem_overlap_gpu_write_part{0};
+std::atomic<uint32_t> mem_overlap_gpu_wgen{1};
 void note_in_place_read(bool outside = false) {
     const uint64_t part = mem_rec_part.load() + (outside ? 1 : 0);
     uint64_t seen = mem_in_place_part.load();
     while (seen < part && !mem_in_place_part.compare_exchange_weak(seen, part)) {}
 }
 } // namespace
-void memory_recording_part(uint64_t part) { mem_rec_part.store(part); }
+void note_overlap_gpu_write() {
+    mem_overlap_gpu_wgen.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t part = mem_rec_part.load(std::memory_order_relaxed);
+    uint64_t seen = mem_overlap_gpu_write_part.load(std::memory_order_relaxed);
+    while (seen < part && !mem_overlap_gpu_write_part.compare_exchange_weak(seen, part, std::memory_order_release,
+                                                                              std::memory_order_relaxed)) {}
+}
+uint64_t memory_overlap_last_gpu_write_part() { return mem_overlap_gpu_write_part.load(std::memory_order_acquire); }
+void memory_recording_part(uint64_t part) { mem_rec_part.store(part), g_co_part = part; }   // (g_co_part: TURBO7, D3)
 uint64_t memory_in_place_part() { return mem_in_place_part.load(); }
 
 // ---- (longshot) Who wrote a page the CPU reads back, as the replay records: RX_VK_READBACK_EARLY and RX_VK_LOG_RB_WRITERS ----
@@ -2542,6 +2651,9 @@ bool readback_early_on() {
         readback_early::Facts f;
         f.env = getenv("RX_VK_READBACK_EARLY"), f.parallel = getenv("RX_VK_PARALLEL");
         f.render_thread = replay_render_thread_on(), f.mirrors = mirror_on();
+        // (TURBO4 / OVL1) Without this, turning on RX_VK_ASYNC=1 forces 100% of in-place GPU readbacks to wait for their
+        // whole submission (3.7 ms each, 10-25 ms/f timeline waits in turbo3.log), erasing OVERLAP2 + ASYNC_PRESENT gains.
+        f.overlap = memory_overlap_active() || turbo::overlap2_mode() > 0 || env_on("RX_VK_OVERLAP");
         const readback_early::Why w = readback_early::choose(f);
         if (w == readback_early::OFF_PARALLEL)
             logf("vk: RX_VK_READBACK_EARLY left off: RX_VK_PARALLEL=%s records segments whose parts a read cannot wait for", f.parallel);
@@ -2606,7 +2718,7 @@ uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t who
     // and the read waits for the whole submission, as before. The pages an older submission wrote are done with any part of
     // this one: the recordings' timeline is in order. A mirror's pages: the caller's part)
     // (a write over 1 MiB is noted in early_pages but not in wb_pages (note_direct_write): its page's early entry counts even where
-    // wb_pages names an older submission, or a later part of the same submission is missed. zeldaootr's review of
+    // wb_pages names an older submission, or a later part of the same submission is missed. the review of
     // https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/303, finding 1)
     for (uint64_t pg = guest >> kPageShift; pg <= (guest + size - 1) >> kPageShift; pg++) {
         const auto it = early_pages.find(pg);
@@ -2680,7 +2792,7 @@ void memory_recording_value(uint64_t value, uint64_t completed) {
     mem_rec_value = value;
     if (value > mem_rec_high) mem_rec_high = value;
     if (completed > mem_completed) mem_completed = completed;
-    if (!hos_oot_menu_pages()) mem_play_value++;   // (IMPORT_EVICT_FIX: pause/panel menus do not age live buffer imports; MC1: nor their pages)
+    if (!hos_game_menu_pages()) mem_play_value++;   // (IMPORT_EVICT_FIX: pause/panel menus do not age live buffer imports; MC1: nor their pages)
 }
 /// (longshot, RX_VK_FRAME_TRACE) The time the replay has waited for the GPU in take_capture, for the pages a submission still
 /// on the GPU writes back: part of the trace's memsync_ms, and the part that is a wait. Frames of 36-201 ms of memory sync in a
@@ -2689,8 +2801,8 @@ std::atomic<int64_t> st_late_wait_ns{0};
 int64_t memory_late_wait_ns() { return st_late_wait_ns.load(std::memory_order_relaxed); }
 // ---- the late pages' fix (longshot, 2026-11-13) ----
 // A capture's page that a submission still on the GPU writes back is late (capture_make). The replay waited for that
-// submission and copied those pages again from guest memory (RX_VK_CAPTURE_WAIT=2): ~4.8 ms of a 17.8 ms frame at Lon Lon
-// Ranch by day (an i7-14700K and an RTX 4070 SUPER: ~190 late pages a capture, the wait most of a frame's memory sync), for
+// submission and copied those pages again from guest memory (RX_VK_CAPTURE_WAIT=2): ~4.8 ms of a 17.8 ms frame at the ranch
+// by day (an i7-14700K and an RTX 4070 SUPER: ~190 late pages a capture, the wait most of a frame's memory sync), for
 // what was almost always nothing: across 2,400 captures one page changed while they waited (~1 word: GPU events), and 32
 // others once each. Now the late pages are copied again with no wait, and a small pass (shaders/late_fix.comp), recorded in
 // the uploads before anything copies out of the capture's buffer on the GPU, writes into that copy the words the write-backs
@@ -2833,7 +2945,7 @@ void shadow_synced_known() {
     if (shadow_synced.empty()) return;
     // (which of the synced pages the forget's list holds. That list is in the order its pages were reported, thousands of
     // them at a write-back, and was sorted at every part's end only to be searched here for these few: with the forget's own
-    // sorts, 0.36 ms a frame of the render thread in Castle Town's market. Now the synced pages are the ones sorted, and the
+    // sorts, 0.36 ms a frame of the render thread in the town's market. Now the synced pages are the ones sorted, and the
     // list is walked once: each page is asked of a filter of the synced pages' low 12 bits, then searched for among them)
     static thread_local std::vector<uint32_t> want;
     static thread_local std::vector<uint8_t> late;
@@ -3338,7 +3450,7 @@ void late_fix_emit() {
 // So a late page outside the texture storage is left as the capture copied it, noted, and copied again at the first read of
 // it, after its own write-back, as the wait would have done; the texture storage's late pages wait as before. Once the game's
 // reads of GPU results stop waiting (RX_VK_READBACK_LATE=newest), the game writes those pages again while their submission
-// runs, and on the Steam Deck LCD at 1280x720 (Kokiri Forest) the capture's wait was 69-94 of 600 takes, 2.5-3.5 ms a take
+// runs, and on the Steam Deck LCD at 1280x720 (the first forest) the capture's wait was 69-94 of 600 takes, 2.5-3.5 ms a take
 // on average, about 17 ms a frame of the replay's "memory sync". RX_VK_LATE_DEFER=0: the wait, as before. Off where pools
 // have mirrors (their syncs copy out of the captures) and with the parallel replay (its workers read the captures too)
 namespace {
@@ -3350,6 +3462,7 @@ struct LateDefer {
 std::unordered_map<uint32_t, LateDefer> late_defer;   // (by page; pools_mu)
 int64_t st_ld_takes, st_ld_pages, st_ld_kept, st_ld_reads, st_ld_read_waits;   // (pools_mu; logged with a capture's take, every 600)
 int64_t st_ld_tex;   // (late pages in a texture's storage, which wait: the replay's thread, logged with the rest)
+int64_t st_ld_beside;   // (TURBO5, CO1: reads beside the GPU's bytes of a late page, answered by the copy)
 double st_ld_read_wait_ms;
 } // namespace
 bool late_defer_on() {   // (readback_early.h's defer: where no pool has a mirror, as RX_VK_READBACK_EARLY unless given)
@@ -3366,11 +3479,22 @@ bool late_defer_on() {   // (readback_early.h's defer: where no pool has a mirro
 }
 bool late_defer_any() { return !late_defer.empty(); }
 /// (pools_mu held) A read on the CPU of a page whose kept copy is late (late_defer_split): after the write-back it missed, the
-/// copy taken again from guest memory, as take_capture's wait did, then no longer late
-void late_defer_cpu_read(uint32_t page, uint32_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map) {
+/// copy taken again from guest memory, as take_capture's wait did, then no longer late. [lo, hi): the bytes read.
+/// (TURBO5, CO1) In the console's order the game is a frame ahead of the GPU, so such pages are common and this wait would put the
+/// replay behind the GPU's last pass (turbo4.log, not yet that far ahead: 45 of 147 waited, 1.6 ms each). Nearly always the page
+/// is late for another range's sake (the exposure meter's sums beside a uniform block): a read of bytes no running submission
+/// writes is answered by the copy as it is, and the page stays late for the reads that do want the GPU's bytes
+void late_defer_cpu_read(uint32_t page, uint32_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map, uint64_t lo, uint64_t hi) {
     const auto it = late_defer.find(page);
     if (it == late_defer.end()) return;
     const LateDefer d = it->second;
+    if (turbo::console_order() && d.gen == gen && d.slot == slot && hi > lo) {
+        const uint64_t done = vk_timeline_completed();
+        if (d.value > done && memory_writeback_value(lo, hi - lo, nullptr) <= done) {
+            st_ld_beside++;
+            return;
+        }
+    }
     late_defer.erase(it);
     if (d.gen != gen || d.slot != slot) return;   // (another capture's copy: that one is not late)
     st_ld_reads++;
@@ -3385,7 +3509,7 @@ void late_defer_cpu_read(uint32_t page, uint32_t gen, uint32_t slot, VmaAllocati
 }
 /// The late pages of c that are left to their reads (indices into c.pages, into `out`), and the write-back the rest wait for (0:
 /// none). A page in a texture's own storage waits: the shadow copies it at the take, for that texture's uploads. The shadow's
-/// spans are the whole pools (up to 256 MB) textures were uploaded from, and OoT's GPU results (the camera block, the
+/// spans are the whole pools (up to 256 MB) textures were uploaded from, and the game's GPU results (the camera block, the
 /// meters) share pools with textures: a page in a span but in no texture's storage is left to its reads, and the shadow lets
 /// its stale copy go (take_capture's late_index). One whose write-back that wait covers anyway is copied again with the rest
 uint64_t late_defer_split(const Capture& c, std::vector<uint32_t>& out, std::vector<uint64_t>& out_pv) {
@@ -3414,7 +3538,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         uint64_t wait = c->late_value;
         if (late_defer_on() && c->late_pv.size() == c->late.size()) wait = late_defer_split(*c, deferred, deferred_pv);
         // (timed apart: the replay thread waits here for the GPU, the more often the fewer pools have a mirror. With
-        // RX_VK_MIRROR_MB=1024 on an 8 GB card it was most of a capture's 2.4-3 ms, six submits a frame: Hyrule Field at
+        // RX_VK_MIRROR_MB=1024 on an 8 GB card it was most of a capture's 2.4-3 ms, six submits a frame: the open field at
         // 35-45 fps instead of 55, issue 995)
         if (wait) {
             const auto tw = std::chrono::steady_clock::now();
@@ -3587,9 +3711,9 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                 std::erase_if(late_defer, [](const auto& kv) { return !cap_bufs.count(kv.second.gen); });
                 logf("vk: late pages left to their reads (600 takes): %lld pages in %lld takes (%lld kept with their capture), %lld "
                      "read on the CPU, %lld of them waited (%.2f ms in all); %zu still late; %lld late pages in a texture's storage "
-                     "waited at the take", (long long)st_ld_pages, (long long)st_ld_takes, (long long)st_ld_kept, (long long)st_ld_reads,
-                     (long long)st_ld_read_waits, st_ld_read_wait_ms, late_defer.size(), (long long)st_ld_tex);
-                st_ld_pages = st_ld_takes = st_ld_kept = st_ld_reads = st_ld_read_waits = st_ld_tex = 0, st_ld_read_wait_ms = 0;
+                     "waited at the take; %lld reads beside the GPU's bytes", (long long)st_ld_pages, (long long)st_ld_takes, (long long)st_ld_kept, (long long)st_ld_reads,
+                     (long long)st_ld_read_waits, st_ld_read_wait_ms, late_defer.size(), (long long)st_ld_tex, (long long)st_ld_beside);
+                st_ld_pages = st_ld_takes = st_ld_kept = st_ld_reads = st_ld_read_waits = st_ld_tex = st_ld_beside = 0, st_ld_read_wait_ms = 0;
             }
         }
     }
@@ -3724,7 +3848,7 @@ void bg_drain() {
 }
 
 /// (amd-fix) An import on the replay thread stalled it 20-75 ms on an RX 9060 XT (the driver locks the chunk's pages, the
-/// commit of fresh ones), a tiny uniform buffer's binding as long, ~40 times entering Kokiri: hitches. The chunks next to
+/// commit of fresh ones), a tiny uniform buffer's binding as long, ~40 times entering the first forest: hitches. The chunks next to
 /// one imported on demand, inside the game's pools, are imported ahead by the background thread; a lookup that needs one
 /// still under way waits for it (less than importing it), and a chunk imported ahead and first bound sends for its own
 /// neighbours. RX_VK_PREFETCH_CHUNKS: how many on each side (default 0: off, the background imports slowed the replay thread's own to 80-127 ms on AMD). (pools_mu held)
@@ -3763,9 +3887,9 @@ void prefetch_chunks(uint64_t lo, uint64_t hi, uint64_t chunk) {
 /// (imports by chunk (RX_VK_IMPORT_CHUNK_MB), not by pool: each import cost 5-45 ms in the driver, more as their number grew,
 /// and the game makes ~13 pools a second; a chunk covers the pools after it at no cost)
 /// (longshot) 4 MB, not 16: a pool's VRAM mirror is its import's whole range, and with 16 MB chunks 28-39% of the mirrors'
-/// bytes were outside every game pool (DLAA 2560 x 1440: 459 of 1,666 MB in a Hyrule Field walk, up to 925 MB after Castle
-/// Town to the field). At 4 MB the mirrors were 1,236-1,268 MB against 1,645-1,657 in the same walk, at the same frame rate
-/// (58.1-58.6 against 58.2-59.0 fps); in Kokiri Forest 843 MB against 1,154; with a 6 GB allowance the VRAM peak stayed under
+/// bytes were outside every game pool (DLAA 2560 x 1440: 459 of 1,666 MB in an open field walk, up to 925 MB after the town
+/// to the field). At 4 MB the mirrors were 1,236-1,268 MB against 1,645-1,657 in the same walk, at the same frame rate
+/// (58.1-58.6 against 58.2-59.0 fps); in the first forest 843 MB against 1,154; with a 6 GB allowance the VRAM peak stayed under
 /// it (5,865-5,887 MB against 6,129-6,135) and the GPU's longest frame was 12.5-13.5 ms against 21.7-24.1 (the frame rate
 /// went either way: 53.0 / 52.4 fps against 50.3 / 54.9). It takes ~50% more imports (91-94 against 59-65 in five minutes,
 /// 0.8 s of driver time in all against 0.7, each one shorter): span_game_pools still takes a pool across a chunk's end into
@@ -3784,8 +3908,8 @@ uint64_t import_chunk() {
     return chunk;
 }
 /// (longshot) A game pool across a chunk's end had each chunk imported on its own, at the first binding in it, and a later
-/// binding across the end imported the two again as one, on the replay thread: OoT's 16 MB pool at 0x1021745000 bound at
-/// 0x1021ffff00+0x160 across 0x1022000000, 130-147 ms, the one hitch of a panning run in Kokiri. Up to this size an import
+/// binding across the end imported the two again as one, on the replay thread: the game's 16 MB pool at 0x1021745000 bound at
+/// 0x1021ffff00+0x160 across 0x1022000000, 130-147 ms, the one hitch of a panning run in the first forest. Up to this size an import
 /// takes the chunks of the game pools across its ends too (RX_VK_IMPORT_SPAN_MB, default 64; 0: not)
 uint64_t import_span() {
     static const uint64_t span = (uint64_t)(getenv("RX_VK_IMPORT_SPAN_MB") ? std::max(0, atoi(getenv("RX_VK_IMPORT_SPAN_MB"))) : 64) << 20;
@@ -4020,7 +4144,7 @@ bool mirror_on() {
     static const int on = [] {
         const char* e = getenv("RX_VK_MIRROR");
         const bool discrete = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-        // (k10) off by default on GCN (no stage pinned to 32 lanes, 64-lane waves: RX 400/500, Vega): an RX 580 ran Kokiri Forest
+        // (k10) off by default on GCN (no stage pinned to 32 lanes, 64-lane waves: RX 400/500, Vega): an RX 580 ran the first forest
         // at 20 fps with them and 24.5 without, and an RX 590 (#1001) played with them off
         const bool gcn = dev.sg32_stages == 0 && dev.subgroup_size > 32;
         const int v = e ? atoi(e) != 0 : discrete && !gcn;
@@ -4350,12 +4474,12 @@ void sparse_reap();
 // (longshot, 11-07) The counter reports the replay writes into guest memory on the CPU (vk_replay.cpp NOP_REPORT_COUNTER), by
 // guest address: a mirrored pool's write-back copied the GPU's mirror over them at the end of the submission, the mirror's
 // stale words over the replay's newer ones, and the next render condition read those: a lighting pass left out, the whole lit
-// scene black for a frame (the one-frame dark flashes, every 15-30 frames; 17 in 40 s of Kokiri, 0 with mirrors off). They are
+// scene black for a frame (the one-frame dark flashes, every 15-30 frames; 17 in 40 s of the first forest, 0 with mirrors off). They are
 // left out of the write-back now. RX_VK_WB_REPORTS=1: written back with the rest, as before
 std::mutex cpu_words_mu;
 // (two sorted sets with no word in both, and the words noted since the last merge: those go into the recent set, which
 // goes into the big one only once it is an eighth of its size. A std::set took a node a word and freed 65536 of them at
-// once when it filled, ~4% of the replay thread in a Kokiri profile; one sorted vector with every write-back's new words
+// once when it filled, ~4% of the replay thread in a first forest profile; one sorted vector with every write-back's new words
 // merged in moved the whole of it each time, ~2.4% on a 3900X there (11-08): report words come at new addresses all the time)
 std::vector<uint64_t> cpu_words, cpu_words_recent, cpu_words_new;
 void sorted_merge(std::vector<uint64_t>& into, const uint64_t* b, const uint64_t* e) {
@@ -4482,8 +4606,8 @@ void retire_pool(std::map<uint64_t, Pool>::iterator it) {
     std::erase(mirror_wanted, old);   // (the new pool gets the mirror)
     if (old->any_wanted) std::erase(sparse_wanted, old), old->any_wanted = false;   // (and the blocks a binding wanted)
     if (old->mstate == Pool::MIRROR_WANTED) old->mstate = Pool::MIRROR_NONE;
-    // (EvilOOT, 11-07) what the GPU wrote into its mirror and nowhere else (the culling's bare table entries past their first
-    // 64 bytes, stores through the page table) was lost here: the new pool's mirror is filled from guest memory. Kokiri's
+    // (EvilO, 11-07) what the GPU wrote into its mirror and nowhere else (the culling's bare table entries past their first
+    // 64 bytes, stores through the page table) was lost here: the new pool's mirror is filled from guest memory. The first forest's
     // foliage records, written by the GPU while the scene loaded and its pools were remade larger, came out zero: every
     // count 0, the trees' leaf clusters never drawn. RX_VK_NO_INHERIT=1: as before
     static const bool no_inherit = env_on("RX_VK_NO_INHERIT");
@@ -4725,16 +4849,123 @@ void memory_meter_range(uint64_t guest, uint64_t size) {
     if (meter_bases.size() > 64) meter_bases.clear();
     meter_bases.emplace(guest, 1);
 }
-// ---- (from PR 430, YunaraDebugs) Readback pages: GPU results the CPU reads (invalidate) and then writes, as OoT's exposure meter (a
+// ---- (2026-12-22, TURBO5 / MT1) the exposure meter's sums handed to the CPU frame by frame ----
+// The game keeps three such blocks, one buffer each (made at 0x80c54290). A GPU program adds a frame's sums into the first 16 bytes;
+// the CPU reads them while it draws the frame after next and sets them back to zero (0x80357060), and only the console's timing keeps
+// the two apart. With the game a frame ahead of the GPU (console_order.h) that timing holds in play, but not over a hitch: a zero that lands after
+// the next frame's sums takes them with it, the read after that one is zero, and the exposure, a mean over the last frames, steps. So
+// the sums are copied out right after their program on the GPU (RX_VK_METER_ZERO clears them right before it) and a read
+// is given the copy of the frame the game has waited for, once: what the console's CPU finds there. A frame whose program did not
+// run leaves the memory as it is, as on the console. RX_VK_METER_COPY=0: read in place (unset: on with RX_VK_OVERLAP2=4 only)
+namespace {
+constexpr uint32_t kMeterCopies = 64;   // (20 frames of three)
+struct MeterCopy {
+    uint64_t guest = 0, sums = 0, value = 0, part = 0;   // (the block and its sums' address in guest memory; its submission and part)
+    bool given = true;
+};
+struct MeterRing {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    const uint8_t* map = nullptr;
+    bool coherent = false;
+    uint32_t next = 0;
+    MeterCopy at[kMeterCopies];
+};
+std::unique_ptr<MeterRing> meter_ring;   // (meter_mu)
+bool meter_ring_failed = false;
+}
+bool memory_meter_copies_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_METER_COPY");
+        return (e ? !env_value_off(e) : turbo::console_order()) && meter_zero_on();
+    }();
+    return on;
+}
+BufferRef memory_meter_copy_slot(uint64_t guest, uint64_t sums) {
+    std::lock_guard lk(meter_mu);
+    if (!meter_ring && !meter_ring_failed) {
+        auto r = std::make_unique<MeterRing>();
+        void* map = nullptr;
+        if (create_buffer_cached(kMeterCopies * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, r->buffer, r->alloc, &map, false) && map) {
+            r->map = (const uint8_t*)map, r->coherent = host_coherent(r->alloc);
+            meter_ring = std::move(r);
+        } else {
+            meter_ring_failed = true;
+        }
+        logf("vk: the exposure sums copied out frame by frame for the CPU's read %s (MT1, RX_VK_METER_COPY=0: read in place)",
+             meter_ring ? "on" : "off: no memory for the copies");
+    }
+    if (!meter_ring || !guest || !sums) return {};
+    const uint32_t i = meter_ring->next++ % kMeterCopies;
+    meter_ring->at[i] = {guest, sums, mem_rec_value, mem_rec_part.load(std::memory_order_relaxed), false};
+    return {meter_ring->buffer, i * 16ull, 16, 0};
+}
+uint64_t memory_meter_newest_part(uint64_t guest) {
+    std::lock_guard lk(meter_mu);
+    uint64_t part = 0;
+    if (meter_ring)
+        for (const MeterCopy& c : meter_ring->at)
+            if (c.guest == guest) part = std::max(part, c.part);
+    return part;
+}
+namespace {
+void meter_give(const MeterCopy& copy, uint32_t out[4]) {   // (meter_mu held)
+    if (!meter_ring->coherent) invalidate_mapped(meter_ring->alloc, kMeterCopies * 16);
+    std::memcpy(out, meter_ring->map + (size_t)(&copy - meter_ring->at) * 16, 16);
+    const uint64_t guest = copy.guest, part = copy.part;
+    for (MeterCopy& c : meter_ring->at)   // (this one and any before it, whose read never came)
+        if (c.guest == guest && c.part <= part) c.given = true;
+}
+std::unordered_set<uint64_t> meter_apart;   // (TURBO10, MT2: the blocks read apart; meter_mu)
+}
+bool memory_meter_take(uint64_t guest, uint64_t through, uint32_t out[4], uint64_t* sums) {
+    std::lock_guard lk(meter_mu);
+    if (!meter_ring) return false;
+    MeterCopy* best = nullptr;
+    for (MeterCopy& c : meter_ring->at)
+        if (c.guest == guest && !c.given && c.value <= through && (!best || c.part > best->part)) best = &c;
+    if (!best) return false;
+    *sums = best->sums;
+    meter_give(*best, out);
+    return true;
+}
+// (2026-12-23, TURBO10 / MT2) MT1 put the sums into the block for the game to read there and set back to zero, and where the GPU was at the next frame's
+// program just then, the game waited for that work to end first: 1-2 ms at times, it was thought. In the open field it was 3.9 ms in 149 of 341 frames, every
+// other one (turbo8.log's samples, place 3), and 266 of the 290 slow frames the game's threads held in 600. The GPU clears the sums itself before each program,
+// so nothing needs the game's zero: it reads the copies and zeroes those, and the block is the GPU's alone
+int memory_meter_take_at(uint64_t at, uint64_t through, uint32_t out[4]) {
+    std::lock_guard lk(meter_mu);
+    if (!meter_ring) return -1;
+    const MeterCopy *best = nullptr, *newest = nullptr;
+    for (const MeterCopy& c : meter_ring->at) {
+        if (!c.guest || at < c.sums || at >= c.sums + 16) continue;
+        if (!newest || c.part > newest->part) newest = &c;
+        if (!c.given && c.value <= through && (!best || c.part > best->part)) best = &c;
+    }
+    if (!newest || (newest->sums & 15)) return -1;
+    if (!meter_apart.count(newest->guest)) {
+        if (meter_apart.size() > 64) meter_apart.clear();
+        meter_apart.insert(newest->guest);
+        return -1;
+    }
+    if (!best) return 0;
+    meter_give(*best, out);
+    return 1;
+}
+bool memory_meter_apart(uint64_t guest) {
+    std::lock_guard lk(meter_mu);
+    return meter_apart.count(guest) != 0;
+}
+// ---- (from PR 430, YunaraDebugs) Readback pages: GPU results the CPU reads (invalidate) and then writes, as the game's exposure meter (a
 // sum the GPU adds into each frame; the CPU reads it and stores 0 back). On the console the GPU adds into that memory as it is when
 // its work runs, the CPU's 0 included. Here it adds into the pool's mirror, which takes the CPU's 0 only at a mirror sync of a submit
 // made after it: one made just before (the game's threads overlap) added onto the old sum, the CPU read 2x the next frame and 0 the
-// one after, and the exposure stepped (the light dimming or flaring for a frame in Kokiri). So each submission first copies those
+// one after, and the exposure stepped (the light dimming or flaring for a frame in the first forest). So each submission first copies those
 // pages from guest memory into the mirror, on the GPU as its work starts, last of the uploads: what the CPU wrote by then is what the
 // GPU adds to. RX_VK_NO_RB_REFRESH=1: off ----
 // (longshot, 11-09) A parallel replay's recordings share one submission (mirror_epoch) and its one write-back at its end: the part
 // before the segments, each segment and the recording after them (vk_replay.cpp replay_handle). A refresh in a later one copied the
-// guest's page, which has none of the submission's GPU writes, over what the recordings ahead of it had written in the mirror: OoT's
+// guest's page, which has none of the submission's GPU writes, over what the recordings ahead of it had written in the mirror: the game's
 // exposure sum came back ~0 and every frame was too bright (RX_VK_PARALLEL=4). So a recording that joined an open submission
 // refreshes a page only when every recording ahead of it in the queue is made and none of them may have written the page: the copy
 // then brings the CPU's writes and wipes nothing (and a page first read in the middle of a submission is refreshed ahead of its first
@@ -4784,8 +5015,8 @@ void memory_note_gpu_write(uint64_t gpu, uint64_t size) {
     rb_hazard_locked(guest, guest + size);
     // and RX_VK_READBACK_EARLY's writers: a bare storage pointer's guessed range or a wide binding is written in
     // place where pools have no mirror, and no page record held it, so a read let go at an earlier writer's part could come
-    // back before it (zeldaootr's review of https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/303, finding 4: on the Steam
-    // Deck, Kokiri Forest to the Market, Kakariko and Hyrule Field, 3 of 637 waits for the 0x3980 camera block had 4-21 bytes
+    // back before it (the review of https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/303, finding 4: on the Steam
+    // Deck, the first forest to the Market, the village and the open field, 3 of 637 waits for the 0x3980 camera block had 4-21 bytes
     // changed after their writer's part). Only ranges a read waited for are kept (early_in_place_write)
     ec_kind = 2;
     early_in_place_write(guest, guest + size, mem_rec_value);
@@ -5009,7 +5240,7 @@ bool memory_rb_refresh(VkCommandBuffer up) {
     gp.items = 0;
     for (auto& [pp, rs] : by_pool) {
         st_rb_refresh += (int64_t)rs.size();
-        // (longshot) pages next to each other as one copy (~530 a frame in Hyrule Field, a copy a page)
+        // (longshot) pages next to each other as one copy (~530 a frame in the open field, a copy a page)
         std::sort(rs.begin(), rs.end(), [](const VkBufferCopy& x, const VkBufferCopy& y) { return x.srcOffset < y.srcOffset; });
         size_t k = 0;
         for (size_t i = 1; i < rs.size(); i++)
@@ -5034,6 +5265,7 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {
     if (!host->gpu_ptr(gpu, &avail) || avail < size) return {};
     const uint64_t guest = host->gpu_guest(gpu);
     memory_census_buffer(guest, size);   // (IC1)
+    memory_co_in_place(kCoBuffer, gpu);   // (TURBO7, D3)
     std::lock_guard lk(pools_mu);
     Pool* p = pool_of(guest, size);
     if (!p) return {};
@@ -5051,6 +5283,7 @@ BufferRef gpu_buffer_if_imported(uint64_t gpu, uint64_t size) {
     if (!host->gpu_ptr(gpu, &avail) || avail < size) return {};
     const uint64_t guest = host->gpu_guest(gpu);
     if (size > UINT64_MAX - guest) return {};
+    memory_co_in_place(kCoBuffer, gpu);   // (TURBO7, D3)
     std::lock_guard lk(pools_mu);
     bg_drain();
     Pool* p = nullptr;
@@ -5131,7 +5364,7 @@ void publish_cap_ranges() {
     cap_ranges.swap(v);
     cap_ranges_ver++;
 }
-// (EvilOOT, 11-07) the game's own memory pool holding a GPU address (below 1 TB, where the address is the guest's), not the
+// (EvilO, 11-07) the game's own memory pool holding a GPU address (below 1 TB, where the address is the guest's), not the
 // import that happens to cover it: imports are 16 MB chunks around what was bound, and since upstream 1c7c9c7 only around
 // the bound range, so the pool's end was a chunk's end: the pointer tables of the task and mesh stages (whole pools) and the
 // bare entries stopped there, the grass's programs read their records 12-18 MB further on as 0 and culled every blade
@@ -5185,7 +5418,7 @@ uint64_t gpu_pool_end(uint64_t gpu) {
     const Pool* p = pool_of(gpu, 1);
     return p ? p->hi : 0;
 }
-uint64_t gpu_pool_start(uint64_t gpu) {   // (EvilOOT) where it begins
+uint64_t gpu_pool_start(uint64_t gpu) {   // (EvilO) where it begins
     uint64_t lo, hi;
     if (guest_span_cached(gpu, &lo, &hi)) return lo;
     ParLock plk;
@@ -5224,8 +5457,19 @@ uint64_t gpu_pool_piece(uint64_t gpu, uint64_t n, bool& in_pool) {
 }
 
 // (pools leaving, a mirror made, or the next submission: a remembered read binding is looked up again)
+// (TURBO4b) When OVERLAP2 is active, fold cap_view_gen and mem_overlap_gpu_wgen into the bind stamp so multi-submit
+// bursts (which call submit_memory_work without memory_begin_submission) always invalidate kept_vb / cb.vertex_set
+// instead of reusing Submit 1's immutable OverlapSnapRing snapshot for Submit 2's HUD/UI vertex buffers.
+std::atomic<bool> g_co_geom{false};   // (TURBO5, CO1: a vertex or index range is bound as a copy: its memo lasts as long as the copy may)
 uint64_t gpu_bind_stamp() {
-    return pools_gen.load(std::memory_order_relaxed) ^ (mirror_epoch * 0x9E3779B97F4A7C15ull);
+    uint64_t s = pools_gen.load(std::memory_order_relaxed) ^ (mirror_epoch * 0x9E3779B97F4A7C15ull);
+    if (memory_overlap_active() || g_co_geom.load(std::memory_order_relaxed)) {
+        s ^= cap_view_gen.load(std::memory_order_relaxed) * 0x517CC1B727220A95ull;
+        s ^= (uint64_t)mem_overlap_gpu_wgen.load(std::memory_order_relaxed) * 0x94D049BB133111EBull;
+    }
+    // (TURBO7, UC1: what was bound where it lies is not a copy, nor the other way round; and each part finds its own, so that D3 has them noted)
+    if (g_co_all) s ^= 0xA24BAED4963EE407ull + g_co_part * 0xD6E8FEB86659FD93ull;
+    return s;
 }
 
 uint32_t bind_slot(uint64_t guest, uint64_t size) {
@@ -5256,6 +5500,7 @@ inline BindMemo* bind_memo() {
 
 void note_direct_write(Pool& p, uint64_t off, uint64_t size) {   // (pools_mu held)
     p.direct_write_epoch = mirror_epoch;
+    note_overlap_gpu_write();
     early_in_place_write(p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value);   // (RX_VK_READBACK_EARLY)
     if (size <= (1u << 20))   // (EvilBoyce: GPU results written in place; small ones: the readbacks are)
         wb_pages_note(p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value, 0);
@@ -5273,7 +5518,7 @@ std::atomic<uint64_t>* buf_bits = nullptr;
 std::atomic<uint64_t>* tex_bits = nullptr;
 std::once_flag made;
 bool on() {
-    static const bool v = !getenv("RX_VK_IMPORT_CENSUS") || atoi(getenv("RX_VK_IMPORT_CENSUS")) != 0;
+    static const bool v = getenv("RX_VK_IMPORT_CENSUS") ? atoi(getenv("RX_VK_IMPORT_CENSUS")) != 0 : !turbo::on();   // (TURBO7: a log line's; off with RX_VK_TURBO)
     return v;
 }
 bool ready() {
@@ -5295,13 +5540,28 @@ inline void mark(std::atomic<uint64_t>* bits, uint64_t guest, uint64_t size) {
 inline bool test(const std::atomic<uint64_t>* bits, uint64_t b) { return (bits[b >> 6].load(std::memory_order_relaxed) >> (b & 63)) & 1; }
 }   // namespace import_census
 void memory_census_buffer(uint64_t guest, uint64_t size) {
-    if (import_census::on() && import_census::ready()) import_census::mark(import_census::buf_bits, guest, size);
+    // (2026-12-22, TURBO5 / IC2) the ranges marked last, by their last block. A mark is never taken back, so a range inside one of them
+    // has its marks, and one that ends where it does needs only those before it: a storage buffer bound to its pool's end is up to
+    // 16,384 blocks, and each draw that bound another place in that pool walked them all again
+    using namespace import_census;
+    if (!on() || !size || guest >= (1ull << 40)) return;
+    struct Marked { uint64_t b0 = 1, b1 = 0; };
+    static thread_local Marked marked[16];
+    const uint64_t b0 = guest >> kShift, b1 = std::min((guest + size - 1) >> kShift, kBlocks - 1);
+    Marked& m = marked[b1 & 15];
+    const bool same_end = m.b1 == b1 && m.b0 <= b1;
+    if (same_end && b0 >= m.b0) return;
+    if (!ready()) return;
+    if (same_end) mark(buf_bits, guest, ((m.b0 - 1 - b0) << kShift) + 1 + (((b0 + 1) << kShift) - 1 - guest));
+    else mark(buf_bits, guest, size);
+    m = {b0, b1};
 }
 void memory_census_texture(uint64_t guest, uint64_t size) {
     if (import_census::on() && import_census::ready()) import_census::mark(import_census::tex_bits, guest, size);
 }
 
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
+    if (written ? !(g_co_all && memory_co_is_known(gpu, size)) : !g_co_quiet) memory_co_in_place(written ? kCoWrite : kCoRead, gpu);   // (TURBO7, D3; TURBO10, D5)
     if (written) texture_gpu_wrote(gpu, size);
     // (below 1 TB a GPU address is the guest address itself, and a pool holds the whole range or nothing: the host's
     // two translations are for the virtual pools above)
@@ -5436,9 +5696,9 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (written) {
         p->gpu_written = true;   // (its mirror kept: mirrors_give_back)
         // (longshot) a binding over RX_VK_WB_MAX_KB (off unless set; 1024 is the tested size) that the CPU has not read through its
-        // probation queues no write-back: OoT writes tens of MB of culling lists and per-frame buffers through the GPU that
-        // the CPU never reads, and copying them back was most of a submit's memory sync (issue 384: 68 MB a frame; Hyrule
-        // Field on an RTX 3060 Ti, 68 -> 18 MB written back a frame). Learned, not a plain size cap: the CPU does read
+        // probation queues no write-back: the game writes tens of MB of culling lists and per-frame buffers through the GPU that
+        // the CPU never reads, and copying them back was most of a submit's memory sync (issue 384: 68 MB a frame; the open field
+        // on an RTX 3060 Ti, 68 -> 18 MB written back a frame). Learned, not a plain size cap: the CPU does read
         // some large ones (wb_learn.h)
         const uint64_t wlo = p->lo + off, whi = p->lo + std::min(off + size, p->hi - p->lo);
         static thread_local std::vector<std::pair<uint64_t, uint64_t>> keep;
@@ -5480,6 +5740,632 @@ void* memory_pool_holding(VkBuffer buffer, uint64_t offset, uint64_t size) {
     return nullptr;
 }
 
+// ---- (TURBO1 Phase 0b / Phase 1 / Phase 2) ReadSpan fast bind, read-only worker bind, and OVERLAP2 SnapRing ----
+BufferRef gpu_buffer_bind_span(uint64_t gpu, uint64_t size, ReadSpan* span_out) {
+    const BufferRef ref = gpu_buffer_bind(gpu, size, false);
+    if (span_out && ref.buffer != VK_NULL_HANDLE && gpu < (1ull << 40)) {
+        const TlPool& tl = tl_pools()[(gpu >> 16) & 1023];
+        if (tl.p && tl.gen == pools_gen.load(std::memory_order_relaxed) && gpu >= tl.p->lo && gpu <= tl.p->hi &&
+            size <= tl.p->hi - gpu) {
+            const Pool* p = tl.p;
+            const uint64_t stamp = gpu_bind_stamp();
+            if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_REFUSED || p->mstate == Pool::MIRROR_WANTED) {
+                *span_out = {p->lo, p->hi, stamp, p->buffer, p->address};
+            } else if (p->mstate == Pool::MIRROR_ON && p->synced_epoch == mirror_epoch && !p->sparse) {
+                *span_out = {p->lo, p->hi, stamp, p->mirror, p->mirror_address};
+            }
+        }
+    }
+    return ref;
+}
+
+BufferRef gpu_buffer_bind_readonly(uint64_t gpu, uint64_t size) {
+    if (!gpu || !size) return {};
+    uint64_t guest = gpu;
+    if (gpu >= (1ull << 40)) {
+        uint64_t avail = 0;
+        if (!host->gpu_ptr(gpu, &avail) || avail < size) return {};
+        guest = host->gpu_guest(gpu);
+    }
+    const uint64_t pgen = pools_gen.load(std::memory_order_relaxed);
+    TlPool& tl = tl_pools()[(guest >> 16) & 1023];
+    Pool* p = nullptr;
+    if (tl.p && tl.gen == pgen && guest >= tl.p->lo && guest <= tl.p->hi && size <= tl.p->hi - guest) {
+        p = tl.p;
+    } else {
+        std::lock_guard lk(pools_mu);
+        auto it = imported.upper_bound(guest);
+        if (it != imported.begin()) {
+            --it;
+            if (guest >= it->second.lo && guest <= it->second.hi && size <= it->second.hi - guest) {
+                p = &it->second;
+                tl = {p, pools_gen.load(std::memory_order_relaxed)};
+            }
+        }
+    }
+    if (!p) return {};
+    const uint64_t off = guest - p->lo;
+    // Keep pool liveness accurate using relaxed atomic stores (mem_rec_value / mem_play_value are frozen during wave).
+    if (__atomic_load_n(&p->last_value, __ATOMIC_RELAXED) < mem_rec_value)
+        __atomic_store_n(&p->last_value, mem_rec_value, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&p->last_play, __ATOMIC_RELAXED) < mem_play_value)
+        __atomic_store_n(&p->last_play, mem_play_value, __ATOMIC_RELAXED);
+    if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_REFUSED || p->mstate == Pool::MIRROR_WANTED) {
+        note_in_place_read(!mirror_upload);
+        return {p->buffer, off, size, p->address ? p->address + off : 0};
+    }
+    if (p->mstate == Pool::MIRROR_ON && p->synced_epoch == mirror_epoch && !p->sparse) {
+        return {p->mirror, off, size, p->mirror_address ? p->mirror_address + off : 0};
+    }
+    return {};
+}
+
+bool memory_recently_cpu_written(uint64_t gpu, uint64_t size) {
+    if (!gpu || !size) return false;
+    const uint32_t cur = __atomic_load_n(&gen_now, __ATOMIC_RELAXED);
+    // (TURBO4b) gen_now advances ~12-15x per frame (collect_written + take_capture + memory_stamp).
+    // Widen large-buffer (>64 KiB) recency window to ~3000 gens (~4-5 seconds) so dynamic ring/UI buffers stay
+    // snapshotted across pauses/menu transitions, while truly static world geometry stays zero-copy in place.
+    const uint32_t cutoff = cur > 3000 ? cur - 3000 : 0;
+    if (gpu < (1ull << 40)) return memory_written_since(gpu, size, cutoff);
+    for (uint64_t at = 0; at < size;) {
+        const uint64_t bytes = std::min<uint64_t>(size - at, 4096 - ((gpu + at) & 4095));
+        const uint64_t phys = host->gpu_guest(gpu + at);
+        if (!phys) return true;   // conservative on unmapped/sparse virtual range
+        if (memory_written_since(phys, bytes, cutoff)) return true;
+        at += bytes;
+    }
+    return false;
+}
+
+namespace {
+std::atomic<bool> g_overlap_room_ok{true};
+bool memory_overlap_room_refresh() {
+#ifdef __PROSPERO__
+    // Stay strictly above PS5's 768 MB reserve + 64 MB safety margin (matches RX_VK_RESTORE_ROOM_MB=832; 448 MB above emergency).
+    const bool ok = !hos_ps5_mem_emergency() && hos_ps5_direct_room() >= ps5_tex_reserve() + (64ull << 20);
+#else
+    const bool ok = true;
+#endif
+    g_overlap_room_ok.store(ok, std::memory_order_relaxed);
+    return ok;
+}
+} // namespace
+
+bool memory_overlap_room_ok() {
+    // Cached per recording (memory_overlap_recording_begin) so vk_draw's ~7,600 binds/frame never invoke QPC/direct_room syscalls.
+    return g_overlap_room_ok.load(std::memory_order_relaxed);
+}
+
+bool g_co_all = false, g_co_quiet = false, g_co_silent = false;   // (TURBO7, UC1 and D3: vk_internal.h)
+bool g_co_small = false;                                          // (TURBO8, UC2)
+namespace {
+struct OverlapSnapRing {
+    static constexpr uint64_t kChunkBytes = 4ull << 20;   // 4 MiB chunks, bounded by RX_VK_OVERLAP2_SNAP_MB
+    // heap-allocated; holds snapped + large-static negative hits. (TURBO7: 2048 with RX_VK_OVERLAP2=4, whose copies are a tenth of what 1-3 make: 8192 of
+    // them are 720 KB, a wait on memory at each look)
+    const size_t kDedupSlots = turbo::overlap2_snapshots() ? 8192 : 2048;
+    static constexpr uint64_t kAlwaysSnapBytes = 64ull << 10;   // always snapshot all UBOs and all buffers <= 64 KiB
+
+    struct Chunk {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation alloc = nullptr;
+        uint8_t* mapped = nullptr;
+        VkDeviceAddress address = 0;
+        uint64_t cap = 0;
+        uint64_t used = 0;
+        uint64_t dirty_lo = 0;
+        uint64_t dirty_hi = 0;
+        uint64_t last_value = 0;
+        uint64_t touched_value = 0;
+        bool coherent = false;
+    };
+    struct DedupEntry {
+        uint64_t gpu = 0;
+        uint64_t size = 0;
+        uint64_t cap_view = 0;
+        uint32_t gen = 0;
+        uint32_t gpu_wgen = 0;
+        int32_t chunk_idx = -1;
+        uint8_t kind = 0;   // 1 = snapped BufferRef, 2 = static (>64 KiB, not recently CPU-written)
+        BufferRef ref{};
+    };
+    struct VerifySample {
+        uint64_t guest = 0;
+        uint64_t size = 0;
+        uint64_t value = 0;
+        std::vector<uint8_t> bytes;
+    };
+
+    std::vector<Chunk> chunks;
+    std::unique_ptr<DedupEntry[]> dedup;
+    std::deque<VerifySample> verify_q;
+    uint64_t total_bytes = 0;
+    uint64_t cur_value = 0;
+    uint32_t dedup_gen = 1;
+    int active_chunk = -1;
+    uint32_t verify_in_rec = 0;
+    bool was_static = false;   // (TURBO7: snap gave none because nothing on the CPU has written the range for long)
+
+    // Telemetry (logged every 600 presents via memory_overlap_log_stats)
+    int64_t st_snaps = 0;
+    int64_t st_dedups = 0;
+    int64_t st_neg_hits = 0;
+    int64_t st_bytes = 0;
+    int64_t st_cap_drops = 0;
+    int64_t st_verify_checked = 0;
+    int64_t st_verify_mutated = 0;
+
+    OverlapSnapRing() : dedup(new DedupEntry[kDedupSlots]()) {}
+
+    void begin_recording(uint64_t value, uint64_t completed_v) {
+        // Keep dedup table live across split_part() recordings of the SAME submission value!
+        if (value != cur_value) {
+            cur_value = value;
+            if (++dedup_gen == 0) {
+                std::memset(dedup.get(), 0, sizeof(DedupEntry) * kDedupSlots);
+                dedup_gen = 1;
+            }
+        }
+        verify_in_rec = 0;
+        const bool room_ok = memory_overlap_room_refresh();
+
+        // Reclaim finished chunks (never reset a chunk still in flight on the GPU or referenced by cur_value).
+        for (size_t i = 0; i < chunks.size();) {
+            Chunk& c = chunks[i];
+            if (c.last_value <= completed_v && c.touched_value != cur_value) {
+                if (!room_ok || total_bytes > turbo::overlap2_snap_bytes()) {
+                    destroy_buffer(c.buffer, c.alloc);
+                    total_bytes -= std::min(total_bytes, c.cap);
+                    chunks.erase(chunks.begin() + (ptrdiff_t)i);
+                    if (active_chunk == (int)i) active_chunk = -1;
+                    else if (active_chunk > (int)i) active_chunk--;
+                    // Invalidate dedup chunk indices on erase (rare: only under memory pressure).
+                    if (++dedup_gen == 0) {
+                        std::memset(dedup.get(), 0, sizeof(DedupEntry) * kDedupSlots);
+                        dedup_gen = 1;
+                    }
+                    continue;
+                }
+                c.used = 0;
+                c.dirty_lo = c.dirty_hi = 0;
+                c.last_value = 0;
+                c.touched_value = 0;
+            }
+            i++;
+        }
+        if (active_chunk >= (int)chunks.size()) active_chunk = -1;
+
+        // Verify mode (RX_VK_OVERLAP2=verify): diff snapshotted buffers against live memory once GPU completes.
+        while (!verify_q.empty() && verify_q.front().value <= completed_v) {
+            const VerifySample& vs = verify_q.front();
+            uint64_t avail = 0;
+            const uint8_t* live = host->gpu_ptr(vs.guest, &avail);
+            st_verify_checked++;
+            if (live && avail >= vs.size && std::memcmp(live, vs.bytes.data(), vs.size) != 0)
+                st_verify_mutated++;
+            verify_q.pop_front();
+        }
+    }
+
+    void end_recording(uint64_t end_value) {
+        const uint64_t v = std::max(end_value, cur_value);
+        for (Chunk& c : chunks) {
+            if (c.dirty_hi > c.dirty_lo) {
+                if (!c.coherent) flush_mapped_range(c.alloc, c.dirty_lo, c.dirty_hi - c.dirty_lo);
+                c.dirty_lo = c.dirty_hi = 0;
+                c.last_value = std::max(c.last_value, v);
+            } else if (c.touched_value == cur_value && cur_value != 0) {
+                // Chunk reused via dedup across split_part()/burst: keep alive through end_value (signal_at).
+                c.last_value = std::max(c.last_value, v);
+            }
+        }
+    }
+
+    Chunk* ensure_chunk(uint64_t need, uint64_t align, int* out_idx) {
+        // True append-only ring: keep appending to active_chunk across submissions until full (never overwrites [0, used)),
+        // then advance to the next empty reclaimed chunk so total RAM stays ~8-12 MB instead of 1 chunk per submission.
+        if (active_chunk >= 0 && active_chunk < (int)chunks.size()) {
+            Chunk& c = chunks[active_chunk];
+            const uint64_t off = ((c.used + align - 1) / align) * align;
+            if (off + need <= c.cap) {
+                *out_idx = active_chunk;
+                return &c;
+            }
+        }
+        for (size_t i = 0; i < chunks.size(); i++) {
+            Chunk& c = chunks[i];
+            if (c.used == 0) {
+                const uint64_t off = ((c.used + align - 1) / align) * align;
+                if (off + need <= c.cap) {
+                    active_chunk = (int)i;
+                    *out_idx = active_chunk;
+                    return &c;
+                }
+            }
+        }
+        const uint64_t budget = turbo::overlap2_snap_bytes();
+        const uint64_t alloc_sz = std::max<uint64_t>(kChunkBytes, (need + 0xFFFFull) & ~0xFFFFull);
+        if (!memory_overlap_room_refresh() || total_bytes + alloc_sz > budget) {
+            st_cap_drops++;
+            return nullptr;
+        }
+        Chunk c{};
+        void* map = nullptr;
+        const VkBufferUsageFlags usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                                         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        if (!create_buffer_cached(alloc_sz, usage, c.buffer, c.alloc, &map) || !map) {
+            if (c.buffer) destroy_buffer(c.buffer, c.alloc);
+            st_cap_drops++;
+            return nullptr;
+        }
+        c.mapped = static_cast<uint8_t*>(map);
+        c.cap = alloc_sz;
+        c.coherent = host_coherent(c.alloc);
+        VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, c.buffer};
+        c.address = vkGetBufferDeviceAddress(dev.device, &da);
+        total_bytes += alloc_sz;
+        chunks.push_back(c);
+        active_chunk = (int)chunks.size() - 1;
+        *out_idx = active_chunk;
+        return &chunks.back();
+    }
+
+    static bool range_gpu_written(uint64_t gpu, uint64_t size) {
+        if (!memory_gpu_writes_any()) return false;
+        if (gpu < (1ull << 40)) return memory_gpu_written(gpu, size) != 0;
+        for (uint64_t at = 0; at < size;) {
+            const uint64_t bytes = std::min<uint64_t>(size - at, 4096 - ((gpu + at) & 4095));
+            const uint64_t phys = host->gpu_guest(gpu + at);
+            if (phys && memory_gpu_written(phys, bytes) != 0) return true;
+            at += bytes;
+        }
+        return false;
+    }
+
+    static bool range_recently_cpu_written(uint64_t gpu, uint64_t size) {
+        if (gpu < (1ull << 40)) return memory_recently_cpu_written(gpu, size);
+        for (uint64_t at = 0; at < size;) {
+            const uint64_t bytes = std::min<uint64_t>(size - at, 4096 - ((gpu + at) & 4095));
+            const uint64_t phys = host->gpu_guest(gpu + at);
+            if (phys && memory_recently_cpu_written(phys, bytes)) return true;
+            at += bytes;
+        }
+        return false;
+    }
+
+    /// (2026-12-22, TURBO8 / UC2) up to this size a buffer is copied whether the CPU wrote it lately or not; a dispatch's: 1 KB
+    static uint64_t always_bytes() { return g_co_small ? 1024 : kAlwaysSnapBytes; }
+    BufferRef snap(uint64_t gpu, uint64_t size, uint64_t align, bool is_ubo) {
+        was_static = false;
+        if (!gpu || !size || size > (2u << 20)) return {};
+        align = std::max<uint64_t>(align, 16);
+        const uint64_t cview = cap_view_gen.load(std::memory_order_relaxed);
+        const uint32_t gwgen = mem_overlap_gpu_wgen.load(std::memory_order_relaxed);
+        // (TURBO4b) Dedup-first lookup keyed by raw gpu address; both positive and negative entries check cap_view.
+        const size_t slot = (size_t)(((gpu >> 4) * 0x9E3779B97F4A7C15ull ^ (size * 0x517CC1B727220A95ull)) & (kDedupSlots - 1));
+        DedupEntry& de = dedup[slot];
+        if (de.gen == dedup_gen && de.gpu == gpu && de.size == size && de.cap_view == cview) {
+            if (de.kind == 2 && !is_ubo && size > always_bytes()) {
+                st_neg_hits++;
+                was_static = true;
+                return {};
+            }
+            if (de.kind == 1 && de.gpu_wgen == gwgen &&
+                de.ref.buffer != VK_NULL_HANDLE && (de.ref.offset % align) == 0) {
+                if (de.chunk_idx >= 0 && de.chunk_idx < (int32_t)chunks.size())
+                    chunks[de.chunk_idx].touched_value = cur_value;
+                st_dedups++;
+                return de.ref;
+            }
+        }
+
+        // Always snapshot ALL UBOs and ALL small buffers (<= 64 KiB) so HUD/UI/menu buffers that sit untouched across
+        // frames before L1/input changes are NEVER bound in place and overwritten mid-frame. Only large >64 KiB
+        // geometry buffers use the widened (~4-5s) recency check to keep static world meshes zero-copy.
+        const bool always_snap = is_ubo || size <= always_bytes();
+        if (!always_snap && !range_recently_cpu_written(gpu, size)) {
+            de = {gpu, size, cview, dedup_gen, 0, -1, 2, {}};
+            was_static = true;
+            return {};
+        }
+        if (range_gpu_written(gpu, size)) return {};
+
+        int cidx = -1;
+        Chunk* c = ensure_chunk(size, align, &cidx);
+        if (!c) return {};
+        const uint64_t off = ((c->used + align - 1) / align) * align;
+        uint8_t* dst = c->mapped + off;
+        if (!capture_on() || !captures_seen.load(std::memory_order_relaxed)) {
+            if (!host->gpu_read(gpu, dst, size)) return {};
+        } else {
+            if (!memory_read_as_submitted(gpu, dst, size)) return {};
+        }
+
+        if (c->dirty_hi == c->dirty_lo) c->dirty_lo = off, c->dirty_hi = off + size;
+        else c->dirty_lo = std::min(c->dirty_lo, off), c->dirty_hi = std::max(c->dirty_hi, off + size);
+        c->used = off + size;
+        c->last_value = std::max(c->last_value, cur_value);
+        c->touched_value = cur_value;
+
+        const BufferRef ref{c->buffer, off, size, c->address ? c->address + off : 0};
+        de = {gpu, size, cview, dedup_gen, gwgen, cidx, 1, ref};
+        st_snaps++;
+        st_bytes += (int64_t)size;
+
+        if (turbo::overlap2_mode() == 3 && verify_in_rec < 64 && size <= 16384 && verify_q.size() < 4096) {
+            const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
+            if (guest) {
+                VerifySample vs{guest, size, cur_value, {}};
+                vs.bytes.assign(dst, dst + size);
+                verify_q.push_back(std::move(vs));
+                verify_in_rec++;
+            }
+        }
+        return ref;
+    }
+};
+
+std::atomic<bool> g_overlap_active{false};
+std::unique_ptr<OverlapSnapRing> g_overlap_snap;
+OverlapSnapRing& overlap_snap_ring() {
+    if (!g_overlap_snap) g_overlap_snap.reset(new OverlapSnapRing());
+    return *g_overlap_snap;
+}
+}   // namespace
+
+void memory_overlap_set_active(bool on) { g_overlap_active.store(on, std::memory_order_release); }
+bool memory_overlap_active() { return g_overlap_active.load(std::memory_order_relaxed); }
+
+namespace {
+bool co_ring = false;   // (TURBO5, CO1: the ring was begun for the recording being made; the replay's thread)
+}
+bool g_co_watch = false;
+bool g_co_note = false;          // (TURBO6, CB1: this frame's binds are noted)
+CoLast g_co_in_place_last{};
+uint64_t g_co_part = 0, g_co_in_place_n = 0;
+std::atomic<uint64_t> g_co_in_place_part{0};
+std::atomic<uint64_t> g_co_known[8]{};   // (TURBO10, D5)
+uint64_t g_co_learned_binds = 0;         // (TURBO11, GM1: binds of a learned page made as copies; the replay's thread)
+void memory_co_known(uint64_t guest) {
+    if (!guest) return;
+    for (auto& k : g_co_known) {
+        uint64_t was = k.load(std::memory_order_relaxed);
+        if (was == guest || (!was && (k.compare_exchange_strong(was, guest, std::memory_order_relaxed) || was == guest))) return;
+    }
+    // (another area's: all of them anew. One forgotten holds the game's wait up to its write again, as before)
+    static std::atomic<uint32_t> turn{0};
+    g_co_known[turn.fetch_add(1, std::memory_order_relaxed) & 7].store(guest, std::memory_order_relaxed);
+}
+uint64_t g_co_near[256]{};       // (CB1: a bit a page, by its number's low 14 bits, set where a learned page is)
+void memory_overlap_recording_begin(uint64_t value, uint64_t completed_v) {
+    if (!g_overlap_active.load(std::memory_order_relaxed)) {
+        if (!g_co_watch) return;
+        co_ring = true;
+    }
+    overlap_snap_ring().begin_recording(value, completed_v);
+}
+
+void memory_overlap_recording_end(uint64_t value) {
+    if ((!g_overlap_active.load(std::memory_order_relaxed) && !co_ring) || !g_overlap_snap) return;
+    g_overlap_snap->end_recording(value);
+    co_ring = false;
+}
+
+BufferRef memory_overlap_snap_bind(uint64_t gpu, uint64_t size, uint64_t align, bool is_ubo) {
+    if (!g_overlap_active.load(std::memory_order_relaxed)) return {};
+    return overlap_snap_ring().snap(gpu, size, align, is_ubo);
+}
+
+void memory_overlap_log_stats() {
+    if (!g_overlap_active.load(std::memory_order_relaxed) || !g_overlap_snap) return;
+    auto& r = *g_overlap_snap;
+    logf("vk: TURBO3 OVERLAP2 snap ring: %lld snaps (%.1f MB), %lld dedups, %lld static-skips, %lld cap drops, %zu chunks (%.0f MB)%s",
+         (long long)r.st_snaps, r.st_bytes / 1048576.0, (long long)r.st_dedups, (long long)r.st_neg_hits,
+         (long long)r.st_cap_drops, r.chunks.size(), r.total_bytes / 1048576.0,
+         turbo::overlap2_mode() == 3 ? " [verify]" : "");
+    if (turbo::overlap2_mode() == 3 && r.st_verify_checked > 0)
+        logf("vk: TURBO3 OVERLAP2 verify: %lld/%lld snapshotted ranges were mutated by game before GPU done (protected!)",
+             (long long)r.st_verify_mutated, (long long)r.st_verify_checked);
+    r.st_snaps = r.st_dedups = r.st_neg_hits = r.st_bytes = r.st_cap_drops = 0;
+    r.st_verify_checked = r.st_verify_mutated = 0;
+}
+
+// ---- (2026-12-22, TURBO5 / CO1) RX_VK_OVERLAP2=4: what the game changes while the GPU still finishes the frame before ----
+// console_order.h has the frame and the rule. The game's main thread is let on once a frame is recorded and held for the GPU only
+// after it has signalled the next one; in between it runs RenderDisplay::calcGPU, which writes ~20 pages (turbo logs: 19.4 pages
+// in 3.1 pools). A page of those that the frame just recorded had bound in place is learned and bound as a copy from then on (the
+// ring above). Everything else the GPU reads in place, as on the console: the game rewrites it only once that frame is done.
+// TURBO1-4 (RX_VK_OVERLAP2=1) copied every uniform block and every buffer up to 64 KB instead: 4,300 copies, 12.6 MB and 6,000
+// look-ups a frame at 2,950 draws, about 4 ms of the render thread's 20 (turbo4.log). The replay's thread only
+namespace {
+std::unique_ptr<console_order::WindowPages> co_pages;
+struct {
+    int64_t windows, pages, snaps, plain;   // (windows seen and their pages; binds made as copies, and those that could not be)
+    int64_t plain_big, plain_gpu;           // (TURBO6: of those, ranges past 2 MB, and ones the GPU writes itself or no room)
+    int64_t late, late_pages, late_new;     // (TURBO6, D2: the windows after the signal, their pages, and the pages learned there)
+    int64_t all, all_static, all_in_place;  // (TURBO7, UC1: binds made as copies for that alone; meshes nothing writes; the GPU's own and the like)
+} co_st;
+// (TURBO6, D2) the last frames whose binds were noted, for the thread that waits for one: (first fence, last fence], a frame each
+std::atomic<uint64_t> co_noted[4][2];
+uint64_t co_last_present = 0;
+void co_watch_update() {
+    static uint64_t seen = ~0ull;
+    if (co_pages && co_pages->changes() != seen) {   // (CB1)
+        seen = co_pages->changes();
+        static const bool near = [] { const char* e = getenv("RX_VK_CO_NEAR"); return !(e && *e == '0'); }();   // (=0: every bind looked up)
+        std::fill(std::begin(g_co_near), std::end(g_co_near), near ? 0ull : ~0ull);
+        co_pages->each_learned([](uint32_t p) { g_co_near[p >> 6 & 255] |= 1ull << (p & 63); });
+    }
+    g_co_note = co_pages && co_pages->noting();
+    g_co_watch = co_pages && (co_pages->noting() || co_pages->any() || turbo::co_2d());   // (co_2d: the ring is begun for every recording)
+    if (co_pages && !co_pages->any()) g_co_geom.store(false, std::memory_order_relaxed);
+}
+} // namespace
+void memory_co_start() {
+    co_pages = std::make_unique<console_order::WindowPages>();
+    co_watch_update();
+}
+void memory_co_all(bool on) { g_co_all = on && co_pages && turbo::co_2d(); }
+void memory_co_frame_end(uint64_t value) {
+    if (!co_pages) return;
+    g_co_all = false;
+    {
+        auto& s = co_noted[co_pages->frame() & 3];
+        s[0].store(co_pages->noting() ? co_last_present : UINT64_MAX, std::memory_order_relaxed);
+        s[1].store(co_pages->noting() ? value : 0, std::memory_order_release);
+        co_last_present = value;
+    }
+    co_pages->frame_end(value);
+    co_watch_update();
+}
+// ---- (2026-12-22, TURBO6 / D2) what the game writes between its signal and its wait for the GPU ----
+bool memory_co_late_wanted(uint64_t f) {
+    for (const auto& s : co_noted)
+        if (f <= s[1].load(std::memory_order_acquire) && f > s[0].load(std::memory_order_relaxed)) return true;
+    return false;
+}
+bool memory_co_peek(std::vector<uint32_t>& pages) {
+    pages.clear();
+    const auto& ranges = capture_ranges_merged();
+    if (ranges.empty()) return false;
+    pages.resize(16384);
+    const int64_t n = hos_peek_written_in(reinterpret_cast<const uint64_t(*)[2]>(ranges.data()), (int)ranges.size(), pages.data(), (int64_t)pages.size());
+    pages.resize((size_t)std::max<int64_t>(0, n));
+    return !pages.empty();
+}
+void memory_co_late_window(uint64_t f, const std::vector<uint32_t>& pages) {
+    if (!co_pages) return;
+    co_st.late++, co_st.late_pages += (int64_t)pages.size();
+    const size_t n = co_pages->window_at(f, pages.data(), pages.size());
+    if (!n) return;
+    co_st.late_new += (int64_t)n;
+    static int told;
+    if (told < 40) {
+        told++;
+        char line[256];
+        int at = 0;
+        size_t shown = 0;
+        for (const uint32_t p : pages)
+            if (shown < 8 && at < (int)sizeof line - 16 && co_pages->hit((uint64_t)p << kPageShift, 1))
+                at += snprintf(line + at, sizeof line - at, " %#llx", (unsigned long long)p << kPageShift), shown++;
+        logf("vk: console order: %zu more pages the game writes early in a frame were bound by a frame still on the GPU: bound as copies "
+             "from now on, %zu in all (this frame's:%s) (D2)", n, co_pages->learned(), line);
+    }
+    co_watch_update();
+}
+void memory_co_window() {
+    if (!co_pages) return;
+    static thread_local std::vector<uint32_t> pg;
+    pg.clear();
+    {
+        std::lock_guard lk(cap_mu);
+        if (!captures.empty()) pg = captures.front()->pages;
+    }
+    co_st.windows++, co_st.pages += (int64_t)pg.size();
+    const size_t n = co_pages->window(pg.data(), pg.size());
+    if (n) {
+        static int told;
+        if (told < 40) {
+            told++;
+            char line[256];
+            int at = 0;
+            size_t shown = 0;
+            for (const uint32_t p : pg)
+                if (shown < 8 && at < (int)sizeof line - 16 && co_pages->hit((uint64_t)p << kPageShift, 1))
+                    at += snprintf(line + at, sizeof line - at, " %#llx", (unsigned long long)p << kPageShift), shown++;
+            logf("vk: console order: %zu more pages the game writes at a frame's end were bound by the frame before: bound as copies from "
+                 "now on, %zu in all (this frame's:%s) (CO1)", n, co_pages->learned(), line);
+        }
+    }
+    co_watch_update();
+}
+BufferRef memory_co_bind_slow(uint64_t gpu, uint64_t size, uint64_t align, bool geometry) {
+    if (!gpu || !size) return {};
+    const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
+    if (!guest) return {};
+    if (co_pages->noting()) co_pages->note(guest, size);
+    const bool learned = co_pages->hit(guest, size);
+    if (!learned && !g_co_all) return {};
+    if (!co_ring || size > (2u << 20) || !memory_overlap_room_ok()) {
+        co_st.plain++, co_st.plain_big += size > (2u << 20);
+        memory_co_in_place(kCoPage, gpu);   // (TURBO7, D3)
+        return {};
+    }
+    if (geometry) g_co_geom.store(true, std::memory_order_relaxed);
+    // (CB1: a pass's blocks are bound by each of its draws: the last copies made, by the same things snap() looks its own up with)
+    struct Last {
+        uint64_t gpu = 0, size = 0, view = 0;
+        uint32_t gen = 0, wgen = 0;
+        BufferRef ref{};
+    };
+    static Last lasts[16];
+    OverlapSnapRing& ring = overlap_snap_ring();
+    const uint64_t view = cap_view_gen.load(std::memory_order_relaxed);
+    const uint32_t wgen = mem_overlap_gpu_wgen.load(std::memory_order_relaxed);
+    Last& l = lasts[(gpu >> 8 ^ size >> 4) & 15];
+    if (l.gpu == gpu && l.size == size && l.gen == ring.dedup_gen && l.view == view && l.wgen == wgen && l.ref.buffer &&
+        l.ref.offset % std::max<uint64_t>(align, 16) == 0) {
+        co_st.snaps++;
+        return l.ref;
+    }
+    // (TURBO7, UC1: past 64 KB only what the CPU has written lately, as TURBO1-4 had it: a mesh nothing writes is read where it lies)
+    const BufferRef r = ring.snap(gpu, size, align, learned || size <= OverlapSnapRing::always_bytes());
+    if (r) l = {gpu, size, view, ring.dedup_gen, wgen, r};
+    g_co_learned_binds += learned;
+    if (r) co_st.snaps++, co_st.all += !learned;
+    else if (ring.was_static) co_st.all_static++;
+    else {
+        if (learned) co_st.plain++, co_st.plain_gpu++;
+        else co_st.all_in_place++;
+        // (what the GPU made, and the CPU has not written for long: the game's next frame does not write it either)
+        if (learned || OverlapSnapRing::range_recently_cpu_written(gpu, size)) memory_co_in_place(kCoGpuOwn, gpu);
+    }
+    return r;
+}
+bool memory_co_learned(uint64_t gpu, uint64_t size) {
+    if (!co_pages || !gpu || !size) return false;
+    const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
+    return guest && co_pages->hit(guest, size);
+}
+BufferRef memory_co_read_bind(uint64_t gpu, uint64_t size) {
+    if (g_co_all)
+        if (const BufferRef r = memory_co_bind(gpu, size, 16, false)) return r;
+    return gpu_buffer_bind(gpu, size, false);
+}
+BufferRef memory_co_mesh_bind(uint64_t gpu, uint64_t size) {
+    const bool was = g_co_quiet;
+    g_co_quiet = g_co_all && !OverlapSnapRing::range_gpu_written(gpu, size) && !OverlapSnapRing::range_recently_cpu_written(gpu, size);
+    const BufferRef r = gpu_buffer_bind(gpu, size, false);
+    g_co_quiet = was;
+    return r;
+}
+const uint8_t* memory_co_bytes(VkBuffer buffer, uint64_t offset, uint64_t size) {   // (TURBO8, RUN1)
+    if (g_overlap_snap)
+        for (const auto& c : g_overlap_snap->chunks)
+            if (c.buffer == buffer && offset + size <= c.used) return c.mapped + offset;
+    return nullptr;
+}
+void memory_co_log(double frames) {
+    if (!co_pages) return;
+    const double w = (double)std::max<int64_t>(1, co_st.windows);
+    const int64_t copies = g_overlap_snap ? g_overlap_snap->st_snaps : 0, bytes = g_overlap_snap ? g_overlap_snap->st_bytes : 0;
+    logf("vk: console order, a frame's end: %.1f pages written, %zu of them learned (bound by the frame before); a frame: %.1f binds "
+         "from copies (%.1f copies, %.0f KB), %.1f in place all the same (%.1f past 2 MB, %.1f the GPU's own) (CO1); after its signal: %lld "
+         "looked at, %.0f pages each, %lld learned there (D2); draws with no depth target: %.1f binds from copies made for that alone, %.1f "
+         "of meshes nothing writes, %.1f where they lie (UC1)", co_st.pages / w, co_pages->learned(),
+         co_st.snaps / frames, copies / frames, bytes / 1024.0 / frames, co_st.plain / frames, co_st.plain_big / frames,
+         co_st.plain_gpu / frames, (long long)co_st.late, co_st.late_pages / (double)std::max<int64_t>(1, co_st.late), (long long)co_st.late_new,
+         co_st.all / frames, co_st.all_static / frames, co_st.all_in_place / frames);
+    co_st = {};
+    if (g_overlap_snap && !memory_overlap_active()) {
+        auto& r = *g_overlap_snap;
+        r.st_snaps = r.st_dedups = r.st_neg_hits = r.st_bytes = r.st_cap_drops = 0;
+    }
+}
+
 // ---- mirrors given back ----
 // A mirror was never freed: the retired pools' stayed (every pool remade larger, or taken in by a larger one, kept
 // its VRAM), and pools the game no longer used kept theirs until the mirrors' budget was full; the pools after that
@@ -5496,8 +6382,8 @@ struct DeadMirror { VkBuffer buffer; VmaAllocation alloc; uint64_t value; };
 std::deque<DeadMirror> dead_mirrors;
 // A retired pool's import, given back the same way. Each import is a userptr buffer object to amdgpu, and RADV lists every
 // buffer object in every submission (buffer device addresses): the kernel checks every page of every userptr object at each
-// DRM_IOCTL_AMDGPU_CS. Retired pools were never given back, so the pages it checked only grew with each pool merge: in Kokiri
-// Forest ~1.3 GB of imports, 15-45 ms a submission (3-4 fps on an RX 7800 XT with 11 ms of GPU time; issues 312, 413). Its
+// DRM_IOCTL_AMDGPU_CS. Retired pools were never given back, so the pages it checked only grew with each pool merge: in the first forest
+// ~1.3 GB of imports, 15-45 ms a submission (3-4 fps on an RX 7800 XT with 11 ms of GPU time; issues 312, 413). Its
 // table entries went at its retirement, and its mirror goes before (mstate), so once the GPU is past retired_value nothing
 // reaches it. The node stays (pointers to it are kept elsewhere); only its buffer and memory go. RX_VK_KEEP_RETIRED=1: kept
 uint64_t st_retired_imports_freed = 0, st_retired_import_bytes_freed = 0;
@@ -5530,7 +6416,7 @@ retired_give_back::Mode retired_mode() {
     // (the amdgpu submit above, issues 312 and 413), on Windows NVIDIA at once too (kept, ~20 areas of play left 6.8 GB
     // of retired pools imported on an RTX 3070 (8 GB) and the next area lost the device, twice; issue 1057), and on
     // Windows AMD and Intel after a wait, where they were kept for the session: an Intel Arc B390 lost the device
-    // entering Kokiri every time with the give-back and 1 run in 5 without (issue 17, fuxau), and the AMD device losses
+    // entering the first forest every time with the give-back and 1 run in 5 without (issue 17, fuxau), and the AMD device losses
     // on the Ally X (309) and RX 6600 (571) came right after retired pools went back. Kept, those two vendors' retired
     // pools only grew, multi-GB in a long session, until the system heap's budget was passed and new imports failed
 #ifdef _WIN32
@@ -5683,7 +6569,7 @@ void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
     };
     for (auto& nh : retired_pools) {
         Pool& p = nh.mapped();
-        // (EvilOOT: kept while the pool that took it in has not made its mirror, for 600 submissions at most)
+        // (EvilO: kept while the pool that took it in has not made its mirror, for 600 submissions at most)
         if (p.inherit_pending && mirror_epoch - p.retired_epoch > kIdleEpochs) p.inherit_pending = false, p.inherit_lost = true;
         if (p.mstate == Pool::MIRROR_ON && p.retired_value <= mem_completed && !p.inherit_pending) {
             told(p, p.inherit_lost ? "retired, not inherited in time" : "retired");
@@ -5860,7 +6746,7 @@ void imports_give_back() {   // (pools_mu held)
     // (2026-12-02, IMPORT_EVICT_FIX) Never evict live world buffer imports while the game's pause/panel menu is open:
     // 80.log showed 101-133 ms menu-exit hitches from re-importing 0x48b361000 (213 MB) & 0x57ba00000 (80 MB) right after
     // sitting in the start menu!
-    if (hos_oot_menu_pages()) return;   // (MC1: the save files' lists opened from the pause menu too)
+    if (hos_game_menu_pages()) return;   // (MC1: the save files' lists opened from the pause menu too)
     uint64_t used = 0, budget = 0, want = 0, linux_want = 0;
     bool for_linux = false;
     uint64_t idle_need = kImportIdle;
@@ -6264,7 +7150,7 @@ bool mirror_make(Pool& pool) {
                 vkCmdCopyBuffer(upload_command_buffer(), p->buffer, p->mirror, 1, &all);   // (all of it, at this generation)
             }
         }
-        {   // (EvilOOT) then the mirrors of the pools it took in, over their part: what the GPU wrote there and only there
+        {   // (EvilO) then the mirrors of the pools it took in, over their part: what the GPU wrote there and only there
             // (retire_pool). The captures' pages go over it after, as before: the CPU's newer writes win
             bool barrier_done = false;
             int inherited = 0;
@@ -6530,7 +7416,7 @@ void sparse_want_live() {
 /// Blocks of live sparse mirrors that every game pool has left, and none has come back to for kSparseIdleEpochs submissions:
 /// back to guest memory in the page table now, their memory given back once the GPU is past what may have reached them
 /// (sparse_reap). The game frees short-lived pools and makes them again at the same addresses: given back the first time
-/// none was seen there, ~28,000 blocks a Castle Town to field run were wanted again at once, ~900 binds and 1.8 s of the
+/// none was seen there, ~28,000 blocks a town to field run were wanted again at once, ~900 binds and 1.8 s of the
 /// replay's time in them. pools_mu held
 constexpr uint64_t kSparseIdleEpochs = 600;
 void sparse_release() {
@@ -6605,7 +7491,7 @@ void sparse_reap() {
 } // namespace
 
 // ---- the write-back's diff (longshot, 2026-11-09) ----
-// A mirrored pool's write-back copied every written run whole from the mirror to guest memory: ~69 MB a frame in Hyrule Field
+// A mirrored pool's write-back copied every written run whole from the mirror to guest memory: ~69 MB a frame in the open field
 // (an i7-14700K and an RTX 5070 Ti), 4.4 ms of the GPU's ~13, at the end of the frame's last submission, which the pages of the
 // next capture wait for (the capture's write-back wait above). The runs are the written bindings' whole ranges: ~82% of what
 // they copied was zeros, and of the rest little changed from one frame to the next. Now a pool written back keeps a shadow in
@@ -6671,7 +7557,7 @@ void shadows_reap() {
 // of play, gigabytes of it free space inside the blocks that evicting cannot give back, so the shadows went (272-448 MB) and
 // never returned: the write-backs were whole copies again for the rest of the session. In a player's log (RTX 4070 SUPER,
 // 2560 x 1440, 10,462 of 10,732 MB used, 3.5 GB of it free inside the blocks) "the shadows given back" is where 58 fps
-// became 26. Here, on v2.0.11's code with 9.8 GB allowed, five minutes across Hyrule Field, two runs each: 56.6 and 58.8 fps
+// became 26. Here, on v2.0.11's code with 9.8 GB allowed, five minutes across the open field, two runs each: 56.6 and 58.8 fps
 // with 32 and 8 of 120 two-second windows under 55 fps before, 59.8 and 59.6 fps with 1 and 2 after; the GPU's frame
 // 11.7-12.0 -> 9.8-10.1 ms, the capture's wait in a frame 2.1-2.4 -> 1.1 ms. (The free space is of no use to the shadows
 // themselves, which are allocations of their own: they are made only under the textures' lines. vram_pressure.h)
@@ -6778,7 +7664,7 @@ void shadows_forget_written() {
         // (as the lists were built, not sorted: a page's bit is cleared and counted the same wherever it stands in its list. The
         // pool found for a page is kept for the pages after it, and a capture or a collection reports its pages in ascending
         // order, so the pools are looked up once a run of pages, not once a page. Sorting each list at every part's end for
-        // that alone was 0.36 ms a frame of the render thread in Castle Town's market)
+        // that alone was 0.36 ms a frame of the render thread in the town's market)
         Pool* p = nullptr;
         for (uint32_t pg : pages) {
             const uint64_t a = (uint64_t)pg << kPageShift;

@@ -1,0 +1,41 @@
+# (recomp/lift_guard.py) the game's patches a good lift made: the line, then the count it must reach
+# frame counter(s) with the step's whole frames	7
+Sprint's hero site	1
+Sprint's stance site	1
+camera speed at # function(s)	4
+disable camera centering switch	1
+dynamic resolution switch	1
+free camera	1
+heap-full retries of the OptimizeChangeBank allocations	2
+movement speed	2
+native mouse camera	1
+null guards in the actor jobs' loops (PG#)	4
+output size	6
+per-subsystem handheld LOD/foliage/fog env switches (HK#)	3
+player flight	1
+player flight rotation	1
+player heart protection	1
+save request trace	1
+sound-stop queue mutex wrap (##)	3474
+text speed scale and text size	1
+the Voice Language option followed after option.sav is read	1
+the fixed path's scale	1
+the frame's time at # step divide(s)	2
+the glyphs' hook	1
+the job barriers' sleeps and mask ORs through the host	1
+the light records' frame-stamp test through the host	1
+the menus' focus hook	1
+the menus' update hook	1
+the movie's frame count by the frames' time	1
+the flute note wait	1
+the opening skip at # function(s)	3
+the preload manager's choice of a neighbouring map through the host	1
+the scene buffer's format for native HDR	1
+the solver steps rounded up above # fps	60
+the sound job at # Hz above # fps	120
+the text boxes' draw hook	1
+the text boxes' layout hook	1
+the texture heap's compaction asked for through the host	1
+the zstd stream decode's host hook	1
+the zstd whole-buffer decode's host hook	1
+WARNING: the handheld LOD/foliage/fog env switches were found at 3 of 4 places	0

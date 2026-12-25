@@ -1,6 +1,6 @@
 """Check a .nup before the build: the right game and update, and every file the build reads intact.
 
-    python3 -I ps5/tools/check_nup.py <oot.nup>
+    python3 -I ps5/tools/check_nup.py <game.nup>
 
 A .nup holds a SHA-256 for its table of contents and for each file in it. This reads the table of contents and every file
 the build uses (the program, and the romfs parts the shader list and button prompts are made from) and checks each one
@@ -12,7 +12,7 @@ import hashlib
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "nx2"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "recomp"))
 import nup as nupmod  # noqa: E402
 
 TITLE_ID = 0x0400486024DEC000
@@ -24,7 +24,7 @@ TRIES = 5
 
 def main():
     if len(sys.argv) != 2:
-        sys.exit("usage: check_nup.py <oot.nup>")
+        sys.exit("usage: check_nup.py <game.nup>")
     path = sys.argv[1]
     flips = 0
     for attempt in range(TRIES):
@@ -38,7 +38,7 @@ def main():
                 return 1
     title = max(package.titles, key=lambda t: t["version"])
     if title["id"] != TITLE_ID or title["version"] != VERSION:
-        print("check: this .nup is title %016X v%d; the build needs %016X v%d (Ocarina of Time 1.1.1)" % (
+        print("check: this .nup is title %016X v%d; the build needs %016X v%d (the game's version 1.1.1)" % (
             title["id"], title["version"], TITLE_ID, VERSION))
         return 1
     index = {id(record): i for i, record in enumerate(package.files)}

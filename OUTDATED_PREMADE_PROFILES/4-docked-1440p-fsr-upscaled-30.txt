@@ -5,7 +5,7 @@
 
 # ==== PROFILE: docked 1440p, FSR-upscaled (3D from 1920x1080), 30 fps, no frame generation ====
 # the game's docked profile at 2560x1440, sent to the TV at 1440p. The 3D at 0.75 of it (1920x1080), upscaled by FSR 3.1.
-# HOS_RES_SCALE=1: native 1440p 3D (sharper; ~500 MB more memory: memory emergencies in Castle Town in testing)
+# HOS_RES_SCALE=1: native 1440p 3D (sharper; ~500 MB more memory: memory emergencies in the town in testing)
 HOS_HANDHELD=0
 HOS_OUTPUT_RES=2560x1440
 HOS_PS5_DISPLAY=2560x1440

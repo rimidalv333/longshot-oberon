@@ -68,6 +68,15 @@
 #if __has_include("longshot_env.h")
 #include "longshot_env.h"   // (env_on: the switches' one rule; the checks paste it ahead of this file themselves)
 #endif
+#if __has_include("turbo_switches.h")
+#include "turbo_switches.h"
+#endif
+#if __has_include("auto_diag.h")
+#include "auto_diag.h"   // (TURBO5, DIAG1)
+#endif
+#if __has_include("fast_clock.h")
+#include "fast_clock.h"   // (TURBO5, CK1)
+#endif
 
 namespace mkwvk {
 void logf(const char* fmt, ...);        // (vk_main.cpp)
@@ -168,6 +177,8 @@ inline size_t g_ring_bytes = size_t(8) << 20, g_ring_room = size_t(80) << 10;
 /// (THREAD) the bytes of packets the producer writes before it publishes them (W): fewer stores to the line the recorder polls.
 /// Everything is published before any wait, so a boundary still waits for every packet before it. Tests change it
 inline size_t g_publish_bytes = 1024;
+/// (2026-12-22, TURBO5 / RW1) (THREAD) RX_VK_RECORDER_LAP_KB: the ring kept short (Recorder::short_lap): 256 with RX_VK_TURBO=1; 0 off
+inline size_t g_lap_bytes = 0;
 /// (THREAD) how long the recorder spins with nothing to run before it sleeps. Spinning keeps it awake through the replay's short gaps
 /// (no wake-up call on the replay thread, no wake-up delay at its next wait); sleeping gives the core back. 0 (the default):
 /// adaptive, between 20 and 200 us: back to 200 when a sleep ended within 200 us (a gap the spin would have covered: the replay paid
@@ -232,6 +243,14 @@ inline int mode_init() {
     if (m == THREAD) {
         if (const char* mb = getenv("RX_VK_RECORDER_RING_MB"))
             if (atoi(mb) > 0) g_ring_bytes = size_t(std::min(atoi(mb), 1024)) << 20;
+        {   // (TURBO5, RW1)
+            const char* lap = getenv("RX_VK_RECORDER_LAP_KB");
+#if __has_include("turbo_switches.h")
+            g_lap_bytes = lap && *lap ? size_t(std::clamp(atoi(lap), 0, 1 << 20)) << 10 : ::mkwvk::turbo::on() ? size_t(256) << 10 : 0;
+#else
+            g_lap_bytes = lap && *lap ? size_t(std::clamp(atoi(lap), 0, 1 << 20)) << 10 : 0;
+#endif
+        }
         if (const char* s = getenv("RX_VK_RECORDER_STATS")) g_stats_log = atoi(s) != 0;
         if (const char* s = getenv("RX_VK_RECORDER_SPIN_US")) g_spin_ns = (uint64_t)std::max(1, atoi(s)) * 1000;
         g_own = env_on("RX_VK_RECORDER_OWN");
@@ -248,6 +267,10 @@ inline int mode_init() {
         {   // (Longshot #2968, RX_VK_RECORDER_FAST: on unless 0/off/false/no)
             const char* fe = getenv("RX_VK_RECORDER_FAST");
             g_fast.store(!(fe && env_value_off(fe)), std::memory_order_relaxed);
+        }
+        // (TURBO4) Keep shipped 256 KiB recorder chunks by default (64 KiB doubled batches 28.6->53.1/f & regressed cmd +0.4 ms).
+        if (const char* ck = getenv("RX_VK_RECORDER_CHUNK_KB")) {
+            if (atoi(ck) > 0) g_chunk_bytes = size_t(std::clamp(atoi(ck), 4, 4096)) << 10;
         }
     }
     int was = -1;
@@ -383,7 +406,11 @@ inline void cpu_pause() {
 #endif
 }
 inline uint64_t now_ns() {
+#if __has_include("fast_clock.h")
+    return (uint64_t)::mkwvk::steady_ns();   // (TURBO5, CK1)
+#else
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 }
 /// (set by vk_replay.cpp: the recorder thread's name and priority, which need windows.h)
 inline void (*g_thread_start_hook)() = nullptr;
@@ -403,6 +430,7 @@ inline void (*g_test_producer_waits)() = nullptr;   // (tests: called in wait_id
 /// (THREAD) the recorder thread itself: the calls a part's packet makes (its ends, the queue's lock, its submit) are the ring's
 /// own, made in its order, and wait for nothing (boundary())
 inline constinit thread_local bool t_recorder = false;
+inline bool on_recorder() { return t_recorder; }
 /// (THREAD) the queue locks this thread holds (QueueMutex, vk_internal.h: dev.present_mu and the presents' queues' locks). With
 /// RX_VK_RECORDER_PARTS the recorder takes dev.present_mu for a part's submit: a thread holding one of them never waits for a
 /// recorder stopped at that lock (queue_escaped)
@@ -443,6 +471,7 @@ struct Recorder {
     std::atomic<bool> logged_direct{false}, logged_foreign{false}, logged_own{false};
     uint8_t* base = nullptr;
     size_t cap = 0, mask = 0, room = 0;
+    size_t lap = 0;   // (RW1: how far into the ring the producer goes before it looks to start over; 0: to its end)
     // (the producer's: its cursor, what of it is published (W), R as it last read it, and how much it writes before publishing)
     alignas(64) uint64_t w = 0, w_pub = 0, r_seen = 0, batch = 0;
     uint64_t spin_limit = 0;   // (the recorder's: g_spin_ns when it started)
@@ -628,8 +657,29 @@ struct Recorder {
         spin([&] { return cap - (w - (r_seen = R.load(std::memory_order_acquire))) >= need; });
         note_wait(B_RING_FULL, now_ns() - t0, true);
     }
+    /// (2026-12-22, TURBO5 / RW1) The ring kept short: `lap` bytes into it, the next packet goes back to its start, once the recorder is
+    /// two packets' room past there. A frame's packets (~1 MB) then go round in the same 256 KB, which stay in the two cores'
+    /// caches; through all 8 MB each line came from memory again, and pushed something of the replay's own out of the 4 MB the
+    /// cores share. The recorder further behind: the ring is as long as it was. The bytes passed over count as the tail's do
+    /// (a marker the recorder skips to the start at), so what is free is counted as before
+    void short_lap() {
+        const size_t off = (size_t)(w & mask);
+        if (off < lap) return;
+#if __has_include("auto_diag.h")
+        if (::mkwvk::auto_diag::held(::mkwvk::auto_diag::kRing)) return;
+#endif
+        const uint64_t r = R.load(std::memory_order_acquire);
+        if (w - r + 2 * room > off) return;   // (it is not that far into this lap, or still in the one before)
+        r_seen = r;
+        if (cap - off >= sizeof(Packet)) {
+            Packet* mk = reinterpret_cast<Packet*>(base + off);
+            mk->run = nullptr, mk->next = nullptr, mk->op = 0, mk->size = 0;
+        }
+        w += cap - off;   // (published with the next packet)
+    }
     /// (the producer, fast POD path) `need` contiguous 16-aligned bytes (sizeof(Packet) <= need <= room); wraps cleanly at tail
     Packet* reserve_exact(size_t need) {
+        if (lap) short_lap();
         size_t off = (size_t)(w & mask), tail = cap - off;
         if (tail < need) [[unlikely]] {
             wait_room(tail + need);
@@ -656,6 +706,7 @@ struct Recorder {
     /// may use. Never more than `room`, even when the ring has more free: whether a packet is made directly depends on its size
     /// alone, not on how far the recorder had got (tests/test_recorder_sync.py: the oversize runs)
     Packet* reserve(uint8_t*& lim) {
+        if (lap) short_lap();
         size_t off = (size_t)(w & mask), tail = cap - off;
         if (tail < room) {   // (the ring's tail: passed over, the packet at its start)
             wait_room(tail + room);
@@ -720,6 +771,7 @@ inline bool Recorder::start() {   // (the producer, its first packet)
     }
     parts = g_parts.load(std::memory_order_relaxed);
     chunk = std::min<uint64_t>(g_chunk_bytes, cap / 4);
+    lap = g_lap_bytes && std::max(g_lap_bytes, 3 * room) <= cap / 2 ? std::max(g_lap_bytes, 3 * room) : 0;   // (RW1)
     idle_on_w = g_idle_wait || (parts && g_wait_on_address && g_wake_by_address);
     parts_done.store(parts_sent.load(std::memory_order_acquire), std::memory_order_seq_cst);   // (none left behind: stop() ran them)
     try {
@@ -1343,6 +1395,19 @@ struct DeadSafe {
     ~DeadSafe() { t_dead_safe--; }
     DeadSafe(const DeadSafe&) = delete;
     DeadSafe& operator=(const DeadSafe&) = delete;
+};
+/// (2026-12-22, TURBO6, DF1) the same for what the GPU has run past: the recorder wrote the commands that used it before the GPU could run
+/// them, so freeing it needs no wait for the recorder. RX_VK_DEAD_PAST=0: waited for, as before
+struct DeadPast {
+    static bool on() {
+        static const bool v = [] { const char* e = getenv("RX_VK_DEAD_PAST"); return !(e && *e == '0'); }();
+        return v;
+    }
+    const bool safe = on();
+    DeadPast() { if (safe) t_dead_safe++; }
+    ~DeadPast() { if (safe) t_dead_safe--; }
+    DeadPast(const DeadPast&) = delete;
+    DeadPast& operator=(const DeadPast&) = delete;
 };
 /// (THREAD) whether a part's end and submit go to the recorder (post_part): RX_VK_RECORDER_PARTS, with the recorder the mode
 inline bool parts_wanted() { return g_mode.load(std::memory_order_relaxed) == THREAD && g_parts.load(std::memory_order_relaxed); }
@@ -2020,6 +2085,47 @@ RX_REC_PACKER void pk_vkCmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer cb, 
            [&] { ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(cb, tpl, layout, set, data); });
 }
 inline constexpr auto& rx_vkCmdPushDescriptorSetWithTemplateKHR = Route<::vkx::vkCmdPushDescriptorSetWithTemplateKHR, pk_vkCmdPushDescriptorSetWithTemplateKHR>::call;
+
+// (TURBO1 Phase 0b, upstream #4274 + PUSHPOD1) Pack push descriptor template data straight into the recorder's
+// fast POD ring with zero intermediate copy into wr.tpl_data.
+template <class Pack>
+RX_REC_PACKER void push_descriptor_set_with_template(VkCommandBuffer cb, VkDescriptorUpdateTemplate tpl,
+                                                     VkPipelineLayout layout, uint32_t set, size_t data_bytes,
+                                                     const Pack& pack) {
+    if (!data_bytes) return;
+    if (g_mode.load(std::memory_order_relaxed) == OFF || ::mkwvk::par_active.load(std::memory_order_relaxed)) {
+        uint8_t stack_buf[4096];
+        std::vector<uint8_t> heap_buf;
+        uint8_t* tmp = data_bytes <= sizeof(stack_buf) ? stack_buf : (heap_buf.resize(data_bytes), heap_buf.data());
+        pack(tmp);
+        ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(cb, tpl, layout, set, tmp);
+        return;
+    }
+    if (data_bytes <= (1u << 20)) {
+        const size_t need =
+            (sizeof(Packet) + sizeof(PodPushDescriptorTemplate) + data_bytes + alignof(Packet) - 1) & ~(alignof(Packet) - 1);
+        Recorder* g = nullptr;
+        if (Packet* hdr = begin_fast(g, need)) {
+            auto* h = reinterpret_cast<PodPushDescriptorTemplate*>(hdr + 1);
+            *h = {cb, tpl, layout, set, (uint32_t)data_bytes};
+            pack(reinterpret_cast<uint8_t*>(h + 1));
+            finish_fast(g, hdr, OP_vkCmdPushDescriptorSetWithTemplateKHR, need);
+            return;
+        }
+    }
+    Enc e;
+    uint8_t* dst = e.alloc<uint8_t>(data_bytes);
+    if (dst) pack(dst);
+    e.emit(OP_vkCmdPushDescriptorSetWithTemplateKHR,
+           [=] { ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(cb, tpl, layout, set, dst); },
+           [&] {
+               uint8_t stack_buf[4096];
+               std::vector<uint8_t> heap_buf;
+               uint8_t* tmp = data_bytes <= sizeof(stack_buf) ? stack_buf : (heap_buf.resize(data_bytes), heap_buf.data());
+               pack(tmp);
+               ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(cb, tpl, layout, set, tmp);
+           });
+}
 
 template <class Pack>
 RX_REC_PACKER void update_and_bind_descriptor_set(VkDevice dev, VkDescriptorSet set, VkDescriptorUpdateTemplate tpl,

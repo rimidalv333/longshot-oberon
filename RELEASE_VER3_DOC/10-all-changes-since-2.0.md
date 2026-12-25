@@ -16,15 +16,15 @@ in brackets, and `AUDIT.md`).
 - **MC1**: the world unloading after the Load menu (§37).
 
 ## Visual bugs
-- **CM2b, LIGHT_HIST, HANDLE_ALIGN**: Bongo Bongo's and the water's 15 Hz flashing, the cubemap rounds' alignment (§15, §16).
-- **FS_WAIT / CD2, PR_WAIT + FS_WAIT2 + PIPE_BRIEF_WAIT**: King Zora's cyan + black one-frame flashes (cold pipelines), Jabu-Jabu (§22, §25).
+- **CM2b, LIGHT_HIST, HANDLE_ALIGN**: the drum boss's and the water's 15 Hz flashing, the cubemap rounds' alignment (§15, §16).
+- **FS_WAIT / CD2, PR_WAIT + FS_WAIT2 + PIPE_BRIEF_WAIT**: the water king's cyan + black one-frame flashes (cold pipelines), the fish dungeon (§22, §25).
 - **ASTC weight LUT (upstream #2909)**, **UPLOAD_GPU_CAP off**: black floor flashes (§19).
-- **LENS_FG1**: the Lens of Truth's eye ring jumping and splitting (§36).
+- **LENS_FG1**: the magic lens's eye ring jumping and splitting (§36).
 
 ## Hitches and CPU
 - **ASTC_NO_IMPORT, GPU_UNSWIZZLE_BC + TILE_SEQ_WC, DEAD_SAFE_PACE + KR_PACE**: the four big turn-hitch causes in 78.log (§18).
-- **ALPHA_CACHE + MT_ALPHA**: 180° snap turns in Hyrule Field (§21).
-- **ACT6c**: syscalls and identity chunks in the actor motion (Kokiri overlook CPU) (§31).
+- **ALPHA_CACHE + MT_ALPHA**: 180° snap turns in the open field (§21).
+- **ACT6c**: syscalls and identity chunks in the actor motion (the first forest overlook CPU) (§31).
 - **PR_WAIT_CAP**, **PK_START_FIRST + PK_LRU + WORKER_PRIO**: pipeline wait caps, priority inversions and redundant
   play-file writes (§33, §34).
 - **HK1**: `HOS_HANDHELD_LOD`, `HOS_HANDHELD_FOLIAGE`, `HOS_HANDHELD_FOG`, the game's handheld LOD, foliage and volume fog
@@ -34,15 +34,15 @@ in brackets, and `AUDIT.md`).
 ## Frame generation (FSR 3.1 frame interpolation, new in 3.0)
 - **FSR3_HUD1, FSR3_MEM1, FSR3_CUT1, FSR3_PERF1–4, FSR3_INP1**: AMD FSR 3.1 frame interpolation on the HUD-less 3D, its
   memory guard, clean holds on camera cuts and menus, and its cost (§8, §9, §11, §13).
-- **ACT1, ACT3, ACT4, ACT5, ACT6, ACT6b, ACT2**: actor motion for Link's hair, face, arms and boots, every limb, held
-  objects and moving props, boulders that took each other's places (§10, §12, §28, §30). See [06](06-how-fg-sees-motion.pdf).
+- **ACT1, ACT3, ACT4, ACT5, ACT6, ACT6b, ACT2**: actor motion for the hero's hair, face, arms and boots, every limb, held
+  objects and moving props, boulders that took each other's places (§10, §12, §28, §30). See [06](06-how-fg-sees-motion.md).
 - **HB3, HB4, HB5**: speech bubbles and pickups sliding at 60, fades no longer taken for moving HUD (§16, §17, §35).
 - **HUD1_CROP**: the HUD ghosting in handheld and cropped swapchains (§29).
-- **FL2, FI_NEAR_GUARD, FI_OF_GUARD**: area-entry fades double-exposed, the faded Link in crawlspaces (§35).
+- **FL2, FI_NEAR_GUARD, FI_OF_GUARD**: area-entry fades double-exposed, the faded hero in crawlspaces (§35).
 - **CAM_CUT1**: a clean reset on every camera cut (§36).
 - **LL1D**: low latency pacing on in the code, [07](07-lowlat-default.md) (§37).
-- **HB7 + HB8 (+ HB_LOG)**: the R2 / Shoot Arrow prompt, [02](02-r2-prompt-hud-tracking.pdf) (§39).
-- **FX1, off**: glowing effects shown from the real frame, [03](03-poe-souls-and-glowing-effects.pdf) (§40).
+- **HB7 + HB8 (+ HB_LOG)**: the R2 / Shoot Arrow prompt, [02](02-r2-prompt-hud-tracking.md) (§39).
+- **FX1, off**: glowing effects shown from the real frame, [03](03-ghost-souls-and-glowing-effects.md) (§40).
 
 ## Picture
 - **MB1**: motion blur for the raw 30, [05](05-motion-blur.md) (§38).

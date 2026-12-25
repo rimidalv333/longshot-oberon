@@ -42,7 +42,7 @@ bool run_open_on(const Texture* color);
 
 /// (2026-12-16, RRUN1) begin_run would not open a run on `color` any more this frame (its kMaxRuns used up, or it failed): the
 /// caller then leaves the pass open. It ended the pass first and asked after, so past the 16th run of a frame every blended draw
-/// got a pass of its own: the snow of the frozen Zora's Domain, 146 small draws in a row of about 105 us each, 15 ms of the GPU
+/// got a pass of its own: the snow of the frozen water town, 146 small draws in a row of about 105 us each, 15 ms of the GPU
 /// for work that overlaps in one pass. RX_VK_REACTIVE_KEEP_PASS=0: as before
 bool run_refused(const Texture* color);
 

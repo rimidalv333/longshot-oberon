@@ -15,10 +15,10 @@ inline bool small_card(uint64_t vram) { return vram && vram <= (4ull << 30) + (5
 /// most 256 MB (the Minimum (4GB) preset's). The one rule
 /// for every card: no menu row or Quality preset sets them. A pool left out is read by the GPU over PCIe: on 8 GB cards, a 3070 or
 /// a 4060, that left the GPU at a few percent and the frame stuttering, and on a 6 GB RTX 3060 Laptop at an eighth (768 MB) or the
-/// Low preset's 512 MB, 30-32 GB of bound ranges went over PCIe every 600 submits in Hyrule Field, the GPU's frame 27 ms against
+/// Low preset's 512 MB, 30-32 GB of bound ranges went over PCIe every 600 submits in the open field, the GPU's frame 27 ms against
 /// 19 at a quarter. The Balanced (8GB) preset's 1024 MB, what every 8 GB card started on, filled within minutes on an RTX 3060 Ti
-/// and new pools went over PCIe; at a quarter (2048) none did, 37.1 -> 45.3 fps, 1% lows 16.4 -> 20.7 (Kokiri Forest, Hyrule
-/// Field and the Market, 1080p, three interleaved runs each: #724). 6 GB cards had an eighth because, with a quarter, the mirrors
+/// and new pools went over PCIe; at a quarter (2048) none did, 37.1 -> 45.3 fps, 1% lows 16.4 -> 20.7 (the first forest, the open field
+/// and the Market, 1080p, three interleaved runs each: #724). 6 GB cards had an eighth because, with a quarter, the mirrors
 /// and the textures went past what the card has; the image blocks made at the start were then 896 MB of it held empty, and now
 /// they are made in the textures' pool, where the textures take them (vram_compact.h blocks_at_start). The mirrors are not
 /// squeezed when VRAM runs short (RX_VK_MIRROR_TIGHT is opt-in): the texture cache is. On that laptop the process then used 95%

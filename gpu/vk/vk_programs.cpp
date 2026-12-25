@@ -140,7 +140,7 @@ FILE* own_handle(const std::string& path, int which) {
 // ---- shader module identifiers (vk_programs.h) ----
 module_ids::Store ids;
 std::atomic<bool> ids_on{false};
-std::atomic<int64_t> ids_learned{0};
+std::atomic<int64_t> ids_learned{0}, ids_first_uses{0};
 PFN_vkGetShaderModuleIdentifierEXT ids_get = nullptr;
 /// The side file opened, once, at the first use (the device is up by then). False: off, or the driver lacks the function
 bool ids_ready() {
@@ -154,8 +154,9 @@ bool ids_ready() {
         p2.pNext = &ip;
         vkGetPhysicalDeviceProperties2(dev.physical, &p2);
         const std::string cache = program_cache_path();
-        ids.open(cache.substr(0, cache.find_last_of("\\/") + 1) + "longshot_module_ids.bin",
-                 program_cache_stamp() ^ 0x4c4c31ull,   // (LL1: the fallback compute stages' identifiers name old code: learned again)
+        // (TURBO11: a leaner module has another identifier: in the folder of the pipelines made of those)
+        ids.open(spirv_lean_passes() ? pipe_files_path("longshot_module_ids.bin") : cache.substr(0, cache.find_last_of("\\/") + 1) + "longshot_module_ids.bin",
+                 pipe_files_stamp() ^ 0x4c4c31ull,   // (LL1: the fallback compute stages' identifiers name old code: learned again)
                 
                  ip.shaderModuleIdentifierAlgorithmUUID);
         logf("vk: module identifiers: %zu known (longshot_module_ids.bin): a learned compute variant's pipeline is made at its "
@@ -345,8 +346,7 @@ void load_worker(int index) {
         workers_busy++;
         load_work(*job);
         load_done(*job);
-        workers_busy--;
-        module_ids_flush();   // (what this job's modules taught, for the next run)
+        workers_busy--;   // (what its modules taught is with the notes' thread already: MI1)
     }
 }
 } // namespace
@@ -439,17 +439,36 @@ void programs_slow_upload(double ms, uint32_t width, uint32_t height, uint32_t n
     logf("vk: program life: slow upload t %.3f ms %.2f %ux%u NVN %#x load jobs running at its end %d",
          secs(Clock::now()) - ms / 1e3, ms, width, height, nvn_format, workers_busy.load(std::memory_order_relaxed));
 }
-void module_ids_flush() {
-    if (ids_on.load(std::memory_order_acquire) && ids.pending() && !ids.flush()) {
-        static std::atomic<int> told{0};
-        if (told++ < 3) logf("vk: module identifiers: longshot_module_ids.bin did not write");
-    }
+void module_ids_flush() { notes_apart_settle(2000); }
+/// (MI1) one learned: to the thread that writes what play teaches (NW1), nothing written here
+void module_id_keep(uint64_t key, uint64_t variant, const uint8_t* id, uint32_t n) {
+    if (!ids_ready() || !ids.add(key, variant, id, n)) return;
+    ids_learned++;
+    ids.hand([](FILE* f, const void* bytes, size_t size) { note_apart(f, bytes, size); });
+}
+bool module_ids_used() { return ids_ready(); }
+bool module_id_ask(VkShaderModule module, uint8_t* id, uint32_t* n) {
+    if (!id || !module || ((uintptr_t)module & 1) || !ids_ready()) return false;   // (a stand-in of vk_progcache.cpp's is no module)
+    VkShaderModuleIdentifierEXT got{VK_STRUCTURE_TYPE_SHADER_MODULE_IDENTIFIER_EXT};
+    ids_get(dev.device, module, &got);
+    if (!got.identifierSize || got.identifierSize > module_ids::kMost) return false;
+    std::memcpy(id, got.identifier, got.identifierSize), *n = got.identifierSize;
+    return true;
 }
 void module_id_learned(uint64_t key, uint64_t variant, VkShaderModule module) {
     if (!module || !ids_ready() || ids.has(key, variant)) return;
-    VkShaderModuleIdentifierEXT got{VK_STRUCTURE_TYPE_SHADER_MODULE_IDENTIFIER_EXT};
-    ids_get(dev.device, module, &got);
-    if (ids.add(key, variant, got.identifier, got.identifierSize)) ids_learned++;
+    uint8_t id[module_ids::kMost];
+    uint32_t n = 0;
+    if (module_id_ask(module, id, &n)) module_id_keep(key, variant, id, n);
+}
+/// (MI3) the first dispatch of a compute program kept without its code: its pipeline by its module's identifier, from the caches, with nothing read and nothing
+/// compiled. Null: the identifier is not known, or no cache has the pipeline (then the code is read, as before)
+VkPipeline compute_pipeline_known(const Program& p) {
+    module_ids::Id id;
+    if (!p.code_words || !module_id_known(p.key, p.variant, &id)) return VK_NULL_HANDLE;
+    const VkPipeline pl = compute_pipeline_by_module_id(p, id.bytes, id.n);
+    if (pl) ids_first_uses++;
+    return pl;
 }
 void module_ids_on() {
     static const bool off = getenv("RX_VK_MODULE_IDS") && !atoi(getenv("RX_VK_MODULE_IDS"));
@@ -748,8 +767,8 @@ void programs_census_log(const char* when) {
              when, (long long)census.load_modules_dropped.load(), (long long)program_cache_remade());
     if (ids_on.load(std::memory_order_acquire))
         logf("vk: module identifiers (%s): %zu known, %lld learned in this run; %lld compute pipelines made by them at a create "
-             "call, %lld asked that way were in no cache (their code read, as before)",
-             when, ids.size(), n(ids_learned.load()), n(c.load_by_id), n(c.load_by_id_cold));
+             "call, %lld at a first dispatch (MI3), %lld asked that way were in no cache (their code read, as before)",
+             when, ids.size(), n(ids_learned.load()), n(c.load_by_id), n(ids_first_uses), n(c.load_by_id_cold));
 }
 
 } // namespace mkwvk

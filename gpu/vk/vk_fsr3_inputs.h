@@ -4,7 +4,7 @@
 //
 // What comes from #841 (NVIDIA DLSS's own inputs, now vk_temporal.cpp: the frame chain DLSS and FSR 4 share) and what does
 // not yet:
-//  - the camera jitter: #841's, the one jitter in the game (nx2/oot_jitter.py, host/rx_backend.c hos_dlss_jitter_clip),
+//  - the camera jitter: #841's, the one jitter in the game (recomp/game_jitter.py, host/rx_backend.c hos_dlss_jitter_clip),
 //    switched on for FSR by jitter_size() as vk_temporal.cpp's temporal_jitter_size switches it on for DLSS and FSR 4, and
 //    read back here from the camera's uniform buffer as vk_temporal.cpp reads it;
 //  - the camera: the same uniform buffer and the same checks as vk_temporal.cpp's temporal_note_scene_draw; the near plane and the
@@ -106,7 +106,7 @@ void publish_reprojection(const float reproject[16], const float clip_jitter[2])
 uint64_t motions_taken();
 /// (GM1) The renderer's own frame interpolation asks for these inputs (RX_VK_FG_GAMEMV or RX_VK_FG_DUMP with frame generation on)
 bool fg_wanted();
-/// (GM2) And with the chain's motion (the skinned draws' own: Link, the others) over the camera's: RX_VK_FG_CHAINMV=1
+/// (GM2) And with the chain's motion (the skinned draws' own: the hero, the others) over the camera's: RX_VK_FG_CHAINMV=1
 bool fg_chain_wanted();
 
 /// FSR 3.1's upscaler drew this frame, rw x rh into dw x dh: the host's jitter follows FSR (jitter_size)

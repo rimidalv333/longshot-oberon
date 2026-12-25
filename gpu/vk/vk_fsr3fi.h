@@ -71,7 +71,7 @@ struct Inputs {
     VkImageView prev_color = VK_NULL_HANDLE;
     VkImageView out_view = VK_NULL_HANDLE;
 
-    /// (2026-12-07, G10, RX_VK_DLSS_FADED_LINK=1) A blended skinned actor is < 1.8 m from the camera (faded Link in a
+    /// (2026-12-07, G10, RX_VK_DLSS_FADED_LINK=1) A blended skinned actor is < 1.8 m from the camera (faded hero in a
     /// crawlspace): overrides RX_VK_FSR3_NEAR_TUNE for this frame so aggressive FI_NEAR_GUARD / FI_OF_GUARD protect the corridor.
     bool faded_near_actor = false;
 };

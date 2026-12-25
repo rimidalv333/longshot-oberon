@@ -18,27 +18,52 @@
 // T, W, the share of samples that fit, the samples.
 // Part 2 (FC1, a fade the game draws into its scene, or its light changing as a whole): the new scene against the last
 // along the scene's own motion (each sample of the new frame against the frame before where the scene's motion says it
-// was): new = g * last + o in the encoded picture, least squares and again over the samples that fit (Link, people,
+// was): new = g * last + o in the encoded picture, least squares and again over the samples that fit (the hero, people,
 // effects moving on their own fall out). Without the scene's motion (menus, the title) none. Out: g, o, the share that fit,
 // the samples.
 // par (R32UI, 16 x 1, floats as bits): 0-3 this frame's T, W, fit share, samples; 4-7 the frame before's; 8-11 g, o, fit
 // share, samples; 15 the mark 0xFADE0001 (written last: a reader that does not see it ignores the rest)
+// (2026-12-25, LEAN1) In two steps, the same numbers: PART 0 reads the pictures, a thread a sample over the whole grid at once, and leaves each
+// pair's x and y in an image of its own; PART 1 is the fit, a group for each pair, all three at the same time, from that image. In one step
+// (PART 2, as before: RX_VK_FG_LEAN=0) one group of 256 threads went round the grid six times, each time waiting for the pictures' memory, and
+// the rest of the GPU waited with it: 1.6 ms at 2560x1440 for 14,400 samples (fgcost.log)
+#ifndef PART
+#define PART 2
+#endif
+#if PART == 0
+layout(local_size_x = 8, local_size_y = 8) in;
+#else
 layout(local_size_x = 16, local_size_y = 16) in;
+#endif
+#if PART != 1
 layout(binding = 0) uniform sampler2D shown_prev;
 layout(binding = 1) uniform sampler2D shown_cur;
 layout(binding = 2) uniform sampler2D scene_prev;
 layout(binding = 3) uniform sampler2D scene_cur;
+#if PART == 0
+layout(binding = 4, r32ui) uniform writeonly uimage2D grid;   // (as wide as the grid, six times as high: each pair's x, then its y; x under 0: no sample)
+#else
 layout(binding = 4, r32ui) uniform writeonly uimage2D par;
+#endif
 layout(binding = 5) uniform sampler2D gmv;   // (RG16F at the render size: render pixels toward the frame before)
+#else
+layout(binding = 0, r32ui) uniform readonly uimage2D grid;
+layout(binding = 1, r32ui) uniform writeonly uimage2D par;
+#endif
 layout(push_constant) uniform P { ivec2 size; int step; int game; float sx; float sy; } pc;
 
+#if PART != 0
 shared float r0[256], r1[256], r2[256], r3[256], r4[256];
 shared float s_a, s_b;
 
+#endif
+#if PART != 1
 float lin1(float v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
 float lum_lin(vec3 c) { return 0.2126 * lin1(c.r) + 0.7152 * lin1(c.g) + 0.0722 * lin1(c.b); }
 float lum_enc(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
+#endif
+#if PART != 0
 // the sums of all threads into index 0
 void reduce(uint li) {
     barrier();
@@ -58,7 +83,16 @@ vec2 solve(float n, float sx, float sy, float sxx, float sxy) {
     return vec2(a, (sy - a * sx) / n);
 }
 
+#endif
 // one pair's sample k: x (the model's input), y (its output); false: no sample there
+#if PART == 1
+bool sample_pair(int which, int k, int nx, out float x, out float y) {
+    const int ny = (pc.size.y + pc.step - 1) / pc.step;
+    const ivec2 at = ivec2(k % nx, k / nx + 2 * which * ny);
+    x = uintBitsToFloat(imageLoad(grid, at).r), y = uintBitsToFloat(imageLoad(grid, at + ivec2(0, ny)).r);
+    return x >= 0.0;
+}
+#else
 bool sample_pair(int which, int k, int nx, out float x, out float y) {
     const ivec2 q = ivec2(k % nx, k / nx) * pc.step + pc.step / 2;
     if (any(greaterThanEqual(q, pc.size))) return false;
@@ -80,6 +114,21 @@ bool sample_pair(int which, int k, int nx, out float x, out float y) {
     return true;
 }
 
+#endif
+
+#if PART == 0
+void main() {
+    const int nx = (pc.size.x + pc.step - 1) / pc.step, ny = (pc.size.y + pc.step - 1) / pc.step;
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= nx || at.y >= ny) return;
+    for (int which = 0; which < (pc.game != 0 ? 3 : 2); which++) {
+        float x, y;
+        if (!sample_pair(which, at.y * nx + at.x, nx, x, y)) x = -1.0, y = 0.0;
+        imageStore(grid, at + ivec2(0, 2 * which * ny), uvec4(floatBitsToUint(x)));
+        imageStore(grid, at + ivec2(0, (2 * which + 1) * ny), uvec4(floatBitsToUint(y)));
+    }
+}
+#else
 // one pair's model, two rounds; writes par[base .. base + 3]
 void fit(int which, int base, uint li) {
     const int nx = (pc.size.x + pc.step - 1) / pc.step, ny = (pc.size.y + pc.step - 1) / pc.step;
@@ -121,10 +170,16 @@ void fit(int which, int base, uint li) {
 
 void main() {
     const uint li = gl_LocalInvocationIndex;
+#if PART == 1
+    const int which = int(gl_WorkGroupID.x);   // (three groups, a pair each)
+    if (which < 2 || pc.game != 0) fit(which, 4 * which, li);
+    else if (li == 0u) {
+#else
     fit(0, 0, li);
     fit(1, 4, li);
     if (pc.game != 0) fit(2, 8, li);
     else if (li == 0u) {
+#endif
         imageStore(par, ivec2(8, 0), uvec4(floatBitsToUint(1.0)));
         imageStore(par, ivec2(9, 0), uvec4(floatBitsToUint(0.0)));
         imageStore(par, ivec2(10, 0), uvec4(floatBitsToUint(0.0)));
@@ -132,3 +187,4 @@ void main() {
     }
     if (li == 0u) imageStore(par, ivec2(15, 0), uvec4(0xFADE0001u));
 }
+#endif

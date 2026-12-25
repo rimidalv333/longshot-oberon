@@ -15,7 +15,7 @@
    (gpu/vk/vk_replay.cpp shot_ask), the Insert menu's settings through its own setter. The game never waits for the
    bridge: the controller's read takes one short lock that the bridge never holds over I/O.
 
-   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
+   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (the game),
    subscribe,
    unsubscribe, quit, relaunch, and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
    Inputs are timed in frames, from the first controller read after the request. The state (intro, menu, loading,
@@ -27,7 +27,7 @@
 
 #ifdef __PROSPERO__
 /* (PS5) The control bridge is off on the console: no local sockets to a PC there, no SO_PEERCRED or accept4 in its libc,
-   and the OoT state it reports lives in hos_main.c's debug tools, which the console does not build. These answer as the
+   and the game state it reports lives in hos_main.c's debug tools, which the console does not build. These answer as the
    bridge does when HOS_CONTROL is not set. */
 #include <stdint.h>
 volatile int hos_control_on;
@@ -65,7 +65,7 @@ void hos_control_start(const char *version) { (void)version; }
 
 #define CTL_LINE_MAX 65536            /* a request longer than this is refused (too_long) */
 #define CTL_OUT_MAX (8u << 20)        /* a client that reads nothing while this much waits for it is let go */
-#define CTL_CONNS HOS_CONTROL_OOT_CLIENTS
+#define CTL_CONNS HOS_CONTROL_GAME_CLIENTS
 #define CTL_PENDING 64
 #define CTL_INPUTS 256
 #define CTL_LOG_RING 256
@@ -317,7 +317,7 @@ typedef struct Conn {
     int closing;
     int eof;   /* (the client shut its sending side: no more requests; the connection lasts until its replies are out) */
     /* subscribe */
-    int sub_on, sub_present, sub_state, sub_log, sub_map, sub_oot;
+    int sub_on, sub_present, sub_state, sub_log, sub_map, sub_game;
     int64_t sub_every, sub_next;
     char sub_id[256], sub_filter[256];
     unsigned log_seen;   /* (the log ring's count it has seen) */
@@ -335,7 +335,7 @@ typedef struct {
     int mem_slot;   /* P_MEM */
     int dest;       /* P_TELEPORT: the destination (token: the game's ticket); -1 the age switch's */
     int adult_to;   /* P_TELEPORT for the age switch: 1 to the adult, 0 to the child */
-    uint64_t sample_ticket;   /* P_STATUS: coalesced next-Link-update snapshot */
+    uint64_t sample_ticket;   /* P_STATUS: coalesced next-hero-update snapshot */
 } Pending;
 
 typedef struct {
@@ -898,7 +898,7 @@ static int exclusive_now(int *active) {
 /* Protocol 1's three original fields stay typed even when a sampled guest read failed. */
 static void status_game(Buf *b, const char *sample) {
     int event = 0, loading = 0, child = 0;
-    const int have = G.game->oot_state && G.game->oot_state(&event, &loading, &child);
+    const int have = G.game->game_state && G.game->game_state(&event, &loading, &child);
     if (!sample) {
         if (have) buf_printf(b, "{\"event\":%s,\"loading\":%s,\"age\":\"%s\"}",
                              event ? "true" : "false", loading ? "true" : "false", child ? "child" : "adult");
@@ -906,7 +906,7 @@ static void status_game(Buf *b, const char *sample) {
         return;
     }
     static JDoc d;
-    static char strings[HOS_CONTROL_OOT_JSON];
+    static char strings[HOS_CONTROL_GAME_JSON];
     const int root = j_parse(&d, sample, strlen(sample), strings);
     if (root < 0) { buf_puts(b, "null"); return; }
     const char *keys[] = {"event", "loading", "age"};
@@ -953,19 +953,19 @@ static void status_reply(int ci, const char *id, const char *sample, int64_t now
     reply_end(&G.conns[ci], &b);
 }
 static void cmd_status(int ci, const char *id) {
-    if (!G.game->oot_sample_ask || !G.game->oot_sample || !G.game->oot_sample_cancel)
+    if (!G.game->game_sample_ask || !G.game->game_sample || !G.game->game_sample_cancel)
         return status_reply(ci, id, NULL, ctl_now_ns());
     Pending *p = pending_new(ci, id, P_STATUS);
     if (!p) return reply_error(&G.conns[ci], id, "busy", "too many requests waiting");
-    p->sample_ticket = G.game->oot_sample_ask();
-    p->deadline = ctl_now_ns() + 250000000;   /* no Link update (title/pause/load): keep the old sample's date */
+    p->sample_ticket = G.game->game_sample_ask();
+    p->deadline = ctl_now_ns() + 250000000;   /* no hero update (title/pause/load): keep the old sample's date */
 }
 static int status_done(Pending *p, int64_t now) {
-    static char sample[HOS_CONTROL_OOT_JSON];   /* this thread only; no large scratch stack on every pending tick */
-    int have = G.game->oot_sample(p->sample_ticket, sample, sizeof sample);
+    static char sample[HOS_CONTROL_GAME_JSON];   /* this thread only; no large scratch stack on every pending tick */
+    int have = G.game->game_sample(p->sample_ticket, sample, sizeof sample);
     if (!have && now < p->deadline) return 0;
-    G.game->oot_sample_cancel(p->sample_ticket);
-    if (!have) have = G.game->oot_sample(0, sample, sizeof sample);
+    G.game->game_sample_cancel(p->sample_ticket);
+    if (!have) have = G.game->game_sample(0, sample, sizeof sample);
     status_reply(p->conn, p->id, have ? sample : NULL, now);
     return 1;
 }
@@ -1232,7 +1232,7 @@ static void log_wanted_update(void) {   /* (log lines are copied only while some
         any_log |= G.conns[i].used && !G.conns[i].closing && G.conns[i].sub_on && G.conns[i].sub_log;
     G.log_wanted = any_log;
 }
-static int oot_watch_args(const JDoc *d, int req, HosControlOotWatch *watch) {
+static int game_watch_args(const JDoc *d, int req, HosControlOotWatch *watch) {
     const JNode *flags = j_get(d, req, "flags"), *changes = j_get(d, req, "changes");
     if (changes && changes->type != J_TRUE && changes->type != J_FALSE) return 0;
     watch->changes = changes && changes->type == J_TRUE;
@@ -1241,7 +1241,7 @@ static int oot_watch_args(const JDoc *d, int req, HosControlOotWatch *watch) {
     for (int k = flags->first; k >= 0; k = d->n[k].next) {
         const char *s = d->n[k].type == J_STR ? d->n[k].s : NULL;
         const size_t n = s ? strlen(s) : 0;
-        if (!n || n >= sizeof watch->flags[0] || watch->nflags == HOS_CONTROL_OOT_FLAGS) return 0;
+        if (!n || n >= sizeof watch->flags[0] || watch->nflags == HOS_CONTROL_GAME_FLAGS) return 0;
         for (size_t j = 0; j < n; j++)
             if (!((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') ||
                   (s[j] >= '0' && s[j] <= '9') || s[j] == '_' || s[j] == '.')) return 0;
@@ -1256,7 +1256,7 @@ static int oot_watch_args(const JDoc *d, int req, HosControlOotWatch *watch) {
 }
 static void cmd_subscribe(int ci, const JDoc *d, int req, const char *id) {
     Conn *c = &G.conns[ci];
-    int present = 1, state = 1, log = 0, map = 0, oot = 0, bad = 0;
+    int present = 1, state = 1, log = 0, map = 0, game = 0, bad = 0;
     const JNode *ev = j_get(d, req, "events");
     if (ev && ev->type == J_ARR) {
         present = state = 0;
@@ -1266,23 +1266,23 @@ static void cmd_subscribe(int ci, const JDoc *d, int req, const char *id) {
             else if (!strcmp(s, "state")) state = 1;
             else if (!strcmp(s, "log")) log = 1;
             else if (!strcmp(s, "map")) map = 1;
-            else if (!strcmp(s, "oot")) oot = 1;
-            else return reply_error(c, id, "bad_request", "events: present, state, log, map, oot");
+            else if (!strcmp(s, "game")) game = 1;
+            else return reply_error(c, id, "bad_request", "events: present, state, log, map, game");
         }
-    } else if (ev) return reply_error(c, id, "bad_request", "events: a list (present, state, log, map, oot)");
+    } else if (ev) return reply_error(c, id, "bad_request", "events: a list (present, state, log, map, game)");
     const char *filter = str_arg(d, req, "log");
     if (filter) log = 1;
     const int64_t every = whole(num_arg(d, req, "every", 60, &bad));
     if (bad || every < 1 || every > 216000) return reply_error(c, id, "bad_request", "every: 1 to 216000 frames");
     HosControlOotWatch watch = {.every = every};
-    if (!oot_watch_args(d, req, &watch))
+    if (!game_watch_args(d, req, &watch))
         return reply_error(c, id, "bad_request", "flags: up to 64 names (1 to 47 letters, digits, _ or .) or 0x and 8 hex digits; changes: boolean");
-    if (!oot && (j_get(d, req, "flags") || j_get(d, req, "changes")))
-        return reply_error(c, id, "bad_request", "flags and changes need events:[\"oot\"]");
-    if (oot && (!G.game->oot_watch || !G.game->oot_poll))
-        return reply_error(c, id, "unavailable", "OoT sampling is not available");
-    if (G.game->oot_watch) G.game->oot_watch(ci, oot ? &watch : NULL);
-    c->sub_oot = oot;
+    if (!game && (j_get(d, req, "flags") || j_get(d, req, "changes")))
+        return reply_error(c, id, "bad_request", "flags and changes need events:[\"game\"]");
+    if (game && (!G.game->game_watch || !G.game->game_poll))
+        return reply_error(c, id, "unavailable", "The game sampling is not available");
+    if (G.game->game_watch) G.game->game_watch(ci, game ? &watch : NULL);
+    c->sub_game = game;
     c->sub_on = 1, c->sub_present = present, c->sub_state = state, c->sub_log = log, c->sub_map = map, c->sub_every = every;
     c->sub_next = G.frame + every;
     snprintf(c->sub_id, sizeof c->sub_id, "%s", id);
@@ -1294,8 +1294,8 @@ static void cmd_subscribe(int ci, const JDoc *d, int req, const char *id) {
     Buf b = {0};
     reply_start(&b, id, 1);
     buf_puts(&b, ",\"events\":[");
-    const char *names[5] = {"present", "state", "log", "map", "oot"};
-    const int on[5] = {present, state, log, map, oot};
+    const char *names[5] = {"present", "state", "log", "map", "game"};
+    const int on[5] = {present, state, log, map, game};
     for (int k = 0, n = 0; k < 5; k++)
         if (on[k]) buf_printf(&b, "%s\"%s\"", n++ ? "," : "", names[k]);
     buf_printf(&b, "],\"every\":%lld", (long long)every);
@@ -1313,10 +1313,10 @@ static void subs_tick(void) {
             if (G.map[0]) buf_puts(&c->out, ",\"map\":"), buf_str(&c->out, G.map);
             buf_puts(&c->out, "}\n");
         }
-        if (c->sub_oot) {
-            char sample[HOS_CONTROL_OOT_JSON];
-            if (G.game->oot_poll(i, sample, sizeof sample)) {
-                buf_printf(&c->out, "{\"event\":\"oot\",\"sub\":%s,\"frame\":%lld,\"game\":", c->sub_id, (long long)G.frame);
+        if (c->sub_game) {
+            char sample[HOS_CONTROL_GAME_JSON];
+            if (G.game->game_poll(i, sample, sizeof sample)) {
+                buf_printf(&c->out, "{\"event\":\"game\",\"sub\":%s,\"frame\":%lld,\"game\":", c->sub_id, (long long)G.frame);
                 buf_puts(&c->out, sample);
                 buf_puts(&c->out, "}\n");
             }
@@ -1340,7 +1340,7 @@ static void subs_tick(void) {
     }
 }
 
-/* ---- (OoT) the debug teleport by destination: the Cheats page's Teleport list's. The game takes it at the player's next
+/* ---- (the game) the debug teleport by destination: the Cheats page's Teleport list's. The game takes it at the player's next
    update, in play: the reply says whether it was sent (and to which map) or refused (and why), unless "wait": false.
    wait map then tells when it arrived ---- */
 static void destination_json(Buf *b, int index, const char *child, const char *adult) {
@@ -1406,18 +1406,18 @@ static void cmd_teleport(int ci, const JDoc *d, int req, const char *id) {
     buf_puts(&b, ",\"sent\":null");
     reply_end(c, &b);
 }
-/* ---- (OoT) the Debug tab's Switch age: Link's age flipped and the map reloaded in the other age, as the menu does it,
+/* ---- (the game) the Debug tab's Switch age: the hero's age flipped and the map reloaded in the other age, as the menu does it,
    taken at the player's next update as a teleport is (the same tickets: a later teleport or age ask replaces one not taken
-   yet). to: "child" or "adult", none the other age (from oot_state's sample). The age asked for goes to the game, which
+   yet). to: "child" or "adult", none the other age (from game_state's sample). The age asked for goes to the game, which
    checks it when it takes it (the sample can be old): already that age, nothing is done and the reply says so. The reply
    says whether it was sent (and the map it reloads), not needed, or refused (and why), unless "wait": false ---- */
 static void cmd_age(int ci, const JDoc *d, int req, const char *id) {
     Conn *c = &G.conns[ci];
-    if (!G.game->age || !G.game->oot_state || !G.game->teleport_result)
+    if (!G.game->age || !G.game->game_state || !G.game->teleport_result)
         return reply_error(c, id, "unavailable", "this game has no age switch");
     int event = 0, loading = 0, child = 0;
-    if (!G.game->oot_state(&event, &loading, &child))
-        return reply_error(c, id, "unavailable", "Link's age is not known yet: a save is loaded in play first");
+    if (!G.game->game_state(&event, &loading, &child))
+        return reply_error(c, id, "unavailable", "The hero's age is not known yet: a save is loaded in play first");
     const JNode *to = j_get(d, req, "to");
     int adult_to = child;   /* (none: the other age) */
     if (to && to->type != J_NULL) {
@@ -1456,11 +1456,11 @@ static int teleport_done(Pending *p, Conn *c, int64_t now) {
     const char *what = p->dest < 0 ? "age switch" : "teleport";
     if (r == 0) {
         if (G.game->teleport_cancel) G.game->teleport_cancel(p->token);
-        reply_error(c, p->id, "timeout", "the game did not take the %s: it is taken at Link's next update, in play "
+        reply_error(c, p->id, "timeout", "the game did not take the %s: it is taken at the hero's next update, in play "
                     "(not on the title, the file select, a pause menu or a load)", what);
     } else if (r == -1) reply_error(c, p->id, "refused", "the game refused the %s: %s", what, why[0] ? why : "no reason given");
     else if (r == -2) reply_error(c, p->id, "cancelled", "a later teleport or age switch replaced it before the game took it");
-    else if (r == 2) {   /* (the age switch: Link was that age when the game took it, nothing done) */
+    else if (r == 2) {   /* (the age switch: the hero was that age when the game took it, nothing done) */
         Buf b = {0};
         reply_start(&b, p->id, 1);
         buf_printf(&b, ",\"age\":\"%s\",\"sent\":false", p->adult_to ? "adult" : "child");
@@ -1906,7 +1906,7 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "subscribe")) cmd_subscribe(ci, &d, req, id);
     else if (!strcmp(cmd, "unsubscribe")) {
         c->sub_on = 0;
-        if (G.game->oot_watch) G.game->oot_watch(ci, NULL);
+        if (G.game->game_watch) G.game->game_watch(ci, NULL);
         log_wanted_update();
         reply_ok(c, id);
     } else if (!strcmp(cmd, "quit")) cmd_quit(ci, id);
@@ -1943,7 +1943,7 @@ static void conn_feed(int ci, const char *data, size_t n) {
 }
 
 static void conn_reset(Conn *c) {
-    if (G.game->oot_watch) G.game->oot_watch((int)(c - G.conns), NULL);
+    if (G.game->game_watch) G.game->game_watch((int)(c - G.conns), NULL);
     free(c->in);
     buf_free(&c->out);
     const int gen = c->gen;
@@ -1962,7 +1962,7 @@ static void pending_drop(Pending *p) {
         if (m->used && m->token == p->token) free(m->buf), m->used = 0;
         ctl_unlock(&G.mu);
     } else if (p->kind == P_TELEPORT && G.game->teleport_cancel) G.game->teleport_cancel(p->token);
-    else if (p->kind == P_STATUS) G.game->oot_sample_cancel(p->sample_ticket);
+    else if (p->kind == P_STATUS) G.game->game_sample_cancel(p->sample_ticket);
     p->used = 0;
 }
 /* a client gone: what it waited for is dropped, its inputs let go */
@@ -1973,7 +1973,7 @@ static void conn_gone(int ci) {
         if (p->used && p->conn == ci && p->gen == c->gen) pending_drop(p);
     }
     c->sub_on = 0;
-    if (G.game->oot_watch) G.game->oot_watch((int)(c - G.conns), NULL);
+    if (G.game->game_watch) G.game->game_watch((int)(c - G.conns), NULL);
     log_wanted_update();
 }
 
@@ -1998,7 +1998,7 @@ static void pending_tick(int64_t now) {
    closed once what it waits for is answered and sent */
 static void conn_eof(Conn *c) {
     c->eof = 1, c->sub_on = 0;
-    if (G.game->oot_watch) G.game->oot_watch((int)(c - G.conns), NULL);
+    if (G.game->game_watch) G.game->game_watch((int)(c - G.conns), NULL);
     log_wanted_update();
 }
 static int conn_waiting(int ci) {
@@ -2522,27 +2522,27 @@ static void game_relaunch(void) {   /* (as quit, then started again with the com
     hos_window_closed_exit();
 }
 static const char *game_renderer(void) { return rx_describe(); }
-int hos_oot_current_map(char *out, size_t cap);                              /* (hos_main.c) */
-int hos_oot_destination(int index, const char **child, const char **adult);
-int hos_oot_teleport_ask(int index);
-int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted);
-void hos_oot_teleport_cancel(int ticket);
-int hos_oot_age_ask(int adult);
-int hos_oot_state(int *event, int *loading, int *child);
-uint64_t hos_oot_sample_ask(void);
-void hos_oot_sample_cancel(uint64_t ticket);
-int hos_oot_sample(uint64_t ticket, char *out, size_t cap);
-void hos_oot_watch(int slot, const HosControlOotWatch *watch);
-int hos_oot_poll(int slot, char *out, size_t cap);
+int hos_game_current_map(char *out, size_t cap);                              /* (hos_main.c) */
+int hos_game_destination(int index, const char **child, const char **adult);
+int hos_game_teleport_ask(int index);
+int hos_game_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted);
+void hos_game_teleport_cancel(int ticket);
+int hos_game_age_ask(int adult);
+int hos_game_state(int *event, int *loading, int *child);
+uint64_t hos_game_sample_ask(void);
+void hos_game_sample_cancel(uint64_t ticket);
+int hos_game_sample(uint64_t ticket, char *out, size_t cap);
+void hos_game_watch(int slot, const HosControlOotWatch *watch);
+int hos_game_poll(int slot, char *out, size_t cap);
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .setting = rx_control_setting,
     .setting_set = rx_control_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
     .mem_write = game_mem_write, .save_root = game_save_root, .log = game_log, .quit = game_quit,
-    .renderer = game_renderer, .map = hos_oot_current_map, .destination = hos_oot_destination,
-    .teleport = hos_oot_teleport_ask, .teleport_result = hos_oot_teleport_result,
-    .teleport_cancel = hos_oot_teleport_cancel, .age = hos_oot_age_ask, .oot_state = hos_oot_state,
-    .oot_sample_ask = hos_oot_sample_ask, .oot_sample_cancel = hos_oot_sample_cancel,
-    .oot_sample = hos_oot_sample, .oot_watch = hos_oot_watch, .oot_poll = hos_oot_poll,
+    .renderer = game_renderer, .map = hos_game_current_map, .destination = hos_game_destination,
+    .teleport = hos_game_teleport_ask, .teleport_result = hos_game_teleport_result,
+    .teleport_cancel = hos_game_teleport_cancel, .age = hos_game_age_ask, .game_state = hos_game_state,
+    .game_sample_ask = hos_game_sample_ask, .game_sample_cancel = hos_game_sample_cancel,
+    .game_sample = hos_game_sample, .game_watch = hos_game_watch, .game_poll = hos_game_poll,
     .relaunch = game_relaunch};
 
 void hos_control_start(const char *version) {

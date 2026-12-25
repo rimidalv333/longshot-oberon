@@ -52,7 +52,7 @@ void hos_mem_init(uint64_t image_end) {
     hos_log("memory: %llu MB for the game (window %llu MB)", (unsigned long long)(hos_total_memory >> 20),
             (unsigned long long)(HOS_SPACE_END >> 20));
 #else
-    /* mkw-recomp: a NS2 application gets 9809 MB (Eglantine's KSystemControl, 12 GB arrangement) */
+    /* mkw-recomp: a console application gets 9809 MB (Eglantine's KSystemControl, 12 GB arrangement) */
     hos_total_memory = (mb ? strtoull(mb, NULL, 0) : 9809ULL) << 20;
 #endif
 }
@@ -202,7 +202,7 @@ void hos_region_free(uint64_t addr) {
     if (freed_size) {
         /* (hookshot) The discard is a kernel call that touches no guest state, and for the regions a change of area frees it
            runs for milliseconds at a time: the thread's virtual core is given up for it, as for a file read (nn_fs.c read_at).
-           OoT's Resource_Memory thread was in it for 14% of the 11.6 s after arriving on Death Mountain Trail, holding a core
+           The game's Resource_Memory thread was in it for 14% of the 11.6 s after arriving on the mountain trail, holding a core
            all the while: it was the thread running in 160 of the 240 waits of 2 ms or more that ModuleSystemWorker1, which
            runs on one core only, had for a core there. HOS_DISCARD_HOLDS_CORE=1: the core kept, as before */
         static int holds = -1;
@@ -222,6 +222,11 @@ void hos_mark_written(const void *p, size_t n) {
     if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
     for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
         __atomic_store_n(&a64_dirty[q], 1, __ATOMIC_RELEASE);
+#ifdef A64_SUM_AT   /* (TURBO10 / MK2: and their groups' bytes, each after its marks: rt/a64.h) */
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    for (uintptr_t g = (a >> 12) >> A64_SUM_SHIFT; g <= ((a + n - 1) >> 12) >> A64_SUM_SHIFT && g < A64_DIRTY_PAGES >> A64_SUM_SHIFT; g++)
+        if (!__atomic_load_n(&a64_dirty[A64_DIRTY_PAGES + g], __ATOMIC_RELAXED)) __atomic_store_n(&a64_dirty[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+#endif
 }
 #endif
 
@@ -253,7 +258,7 @@ HLE(_ZN2nn2os17SetMemoryHeapSizeEm) {
         hos_log("heap: %llu MB prefaulted in %.0f ms", (unsigned long long)((size - hos_heap_size) >> 20), (hos_now_ns() - t0) / 1e6);
     }
     /* (longshot) Windows: the heap is left reserved and committed as it is touched (mkw_glue.c commit_on_touch), not all at
-       once. OoT asks for ~6.9 GB and touches a fraction of it; committed, all of it counted against RAM plus the page file
+       once. The game asks for ~6.9 GB and touches a fraction of it; committed, all of it counted against RAM plus the page file
        (a 12 GB commit charge at the title screen against a 5 GB working set), and players hit "out of memory" with GBs of
        RAM free. Host calls that hand guest memory to the kernel (nn_fs.c ReadFile/WriteFile) commit their range first.
        HOS_HEAP_COMMIT=1: all of it committed here, as before. Linux's window is MAP_NORESERVE already */
@@ -303,7 +308,7 @@ HLE(_ZN2nn2os17FreeAddressRegionEm) {
 
 /* (longshot, 11-13) The pages the game holds through AllocateMemoryPages, counted. On the console they come out of the same
    memory as the heap: the application's total (hos_total_memory, 9809 MB) less the heap is all it can map, and past that
-   AllocateMemoryPages fails. Here it never did, and OoT held 8.4 GB of mapped pages beside a 6.9 GB heap (13 GB of guest
+   AllocateMemoryPages fails. Here it never did, and the game held 8.4 GB of mapped pages beside a 6.9 GB heap (13 GB of guest
    memory resident, a working set of 19.6 GB, against the console's 12 GB in all). One bit a 4 KB page of the guest window,
    so that pages mapped twice or freed twice count once. HOS_PAGES_LIMIT=1: past the console's total (heap + pages),
    AllocateMemoryPages fails as it would there; unset, only counted and logged.
@@ -463,7 +468,7 @@ HLE(_ZN2nn2os15QueryMemoryInfoEPNS0_10MemoryInfoE) {
     HOS_TRACE_CALL("QueryMemoryInfo");
     G64(info + 0x00) = hos_total_memory;                       /* total available */
     /* total used: program + system, and (longshot, 11-13) the heap and the pages the game has mapped, as Horizon counts it.
-       OoT's resource memory (0x8080f010) takes total - used as what it may still map, before each AllocateMemoryPages: with
+       The game's resource memory (0x8080f010) takes total - used as what it may still map, before each AllocateMemoryPages: with
        program + system alone it read ~9.6 GB free whatever it held, and mapped 7.9 GB of pages beside its 6.9 GB heap in 15
        minutes of play (2.9 GB is all the console leaves it), never giving any back. HOS_MEMINFO_OLD=1: program + system, as before */
     G64(info + 0x08) = hos_used_memory(hos_program_size + (16ULL << 20));

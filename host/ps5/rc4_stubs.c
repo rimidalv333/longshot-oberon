@@ -18,6 +18,6 @@ void hos_window_closed_exit(void) {
 }
 
 /* The game code the console's build keeps from before rc.4 (ps5/build.py does not lift again, so its objects stay): its lift
-   still reads hos_occlusion_off at six sites (nx2/oot_occlusion.py, Fritchii's Occlusion Off), which rc.4 removed with its
+   still reads hos_occlusion_off at six sites (recomp/game_occlusion.py, Fritchii's Occlusion Off), which rc.4 removed with its
    switch. 0: the game makes its occlusion queries, as rc.4 has it */
 volatile int hos_occlusion_off;

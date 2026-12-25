@@ -216,7 +216,7 @@ static void fps_refresh(void) {
         const uint64_t seen = __atomic_load_n(&movie_seen_at, __ATOMIC_RELAXED);
         if (seen && hos_now_ns() - (int64_t)seen < MOVIE_STALE_NS) v = FPS_MOVIE;
     }
-    /* (2026-11-30, MU1) HOS_MENU_60=1 (opt-in): while the game's pause or panel menu is up (host/oot_menu.c hos_oot_menu_open:
+    /* (2026-11-30, MU1) HOS_MENU_60=1 (opt-in): while the game's pause or panel menu is up (host/game_menu.c hos_game_menu_open:
        updated within the last quarter second), a held 30 (HOS_PERF_30's) goes to 60: the game draws no world behind those
        menus, so its frames are cheap, and frame generation shows 60 fps frames as they come (PT1). The title's own menu runs
        at the game's 60 already. As with a movie, the cap follows at each present and comes back to 30 a quarter second
@@ -233,9 +233,9 @@ static void fps_refresh(void) {
             qmode = (e && *e) ? atoi(e) : 2;
             if (qmode == 1) hos_log("vi: L1/R1 quick menus kept at 30+FG; pause/panel menus stay at 60 (G8, RX_VK_FG_QUICK_MENU=1)");
         }
-        int hos_oot_menu_pages(void);
-        int hos_oot_pause_pages(void);
-        if (qmode == 1 ? hos_oot_pause_pages() : hos_oot_menu_pages()) v = 60;
+        int hos_game_menu_pages(void);
+        int hos_game_pause_pages(void);
+        if (qmode == 1 ? hos_game_pause_pages() : hos_game_menu_pages()) v = 60;
     }
     const int was = fps_now;
     if (v == was) return;
@@ -261,8 +261,8 @@ static int64_t next_frame_at, window_start, frames_in_window;
 static volatile LONG64 presents;
 int hos_vi_native_interval(Ctx *c, int requested) {
     (void)c;
-    /* (longshot) OoT's frame-rate controller asks for 2, 3 or 4 vsyncs a frame whenever one runs long (480 changes a minute
-       in Kokiri): paced to them, frames snapped to 33, 50 and 67 ms, the stutter, and the frame rate sat far under what the
+    /* (longshot) the game's frame-rate controller asks for 2, 3 or 4 vsyncs a frame whenever one runs long (480 changes a minute
+       in the first forest): paced to them, frames snapped to 33, 50 and 67 ms, the stutter, and the frame rate sat far under what the
        PC managed. With game time following the clock (the Insert menu's Real time, realtime_step), a frame is shown as soon
        as it is ready, 60 at most; the game still reads back its own interval. HOS_GAME_INTERVAL=1, or Game speed Per frame:
        paced to the game's interval, as before */
@@ -279,7 +279,7 @@ int hos_vi_native_interval(Ctx *c, int requested) {
 /* (longshot) The window's textures as the console's display queue has them: each present is shown at its display
    time, the later of its present and one interval after the frame shown before it, and a texture is free again once
    the frame presented after it is shown. The acquire of a frame waits for its texture: with `active` textures, the
-   texture of the frame `active` back, freed when the frame after that one is shown. With three (OoT) a frame slower
+   texture of the frame `active` back, freed when the frame after that one is shown. With three (the game) a frame slower
    than the display waits for nothing and a fast one is held to the display's rate, two frames queued at most;
    the acquire waited for one interval after the last present before (two textures' behaviour), which held every
    frame over 16.7 ms to the next vsync step (gameplay at 27 ms frames, 5 ms of them in this sleep). HOS_VI_DOUBLE=1:
@@ -352,28 +352,28 @@ static void scan_dt(long long presents) {
    1/15 s, as TotK Recomp's frame_rate.c (slower frames slow the game down, as on the console), at least 1/60 s (the game's
    own limit holds it at 60). HOS_REALTIME_STEP=0: the shipping whole steps. */
 extern volatile uint64_t hos_gfx_module;
-volatile int hos_fixed_resolution = 0;   /* (the lifted code reads these: nx2/oot_patches.py) */
+volatile int hos_fixed_resolution = 0;   /* (the lifted code reads these: recomp/game_patches.py) */
 volatile uint32_t hos_fixed_scale_bits = 0x3f800000;   /* (HOS_RES_SCALE: the fixed path's scale) */
 volatile int hos_dynres_runs = 0;   /* (the dynamic path's frames: it fills fields the 3D reads, +8 +16 +168) */
-volatile float hos_text_scale = 1.0f;   /* (the letters' clock of a text pane, f_80b1e140: nx2/oot_patches.py) */
+volatile float hos_text_scale = 1.0f;   /* (the letters' clock of a text pane, f_80b1e140: recomp/game_patches.py) */
 /* The Insert menu's Text speed (0 Normal, 1 2x, 2 4x, 3 Instant), HOS_TEXT_SPEED=<0..3> over it: what the time of a letter
    animation's step is multiplied by. Instant: the page at once, as the game's own skip on A */
 static float text_scale(const char *env, int menu) {
     const int v = env && *env ? atoi(env) : menu;
     return v == 1 ? 2.0f : v == 2 ? 4.0f : v >= 3 ? 1e6f : 1.0f;
 }
-volatile float hos_camera_scale = 1.0f;   /* (the right stick's camera turn speeds, f_80643f10 and three more: nx2/oot_patches.py) */
+volatile float hos_camera_scale = 1.0f;   /* (the right stick's camera turn speeds, f_80643f10 and three more: recomp/game_patches.py) */
 /* The Insert menu's Camera speed, in percent of the game's own turn speed (50 to 400; anything else, as without the Vulkan
    renderer's menu: the game's): what the turn speeds are multiplied by. Even the fastest of the game's own camera speeds turned
    slowly for players; it still picks the speed this multiplies */
 static float camera_scale(int percent) {
     return (percent >= 50 && percent <= 400 ? percent : 100) / 100.0f;
 }
-volatile int hos_scene_rgba16f = 0;   /* (the scene buffer RGBA16F, not R11G11B10F, f_80672260: nx2/oot_patches.py; HDR set to
+volatile int hos_scene_rgba16f = 0;   /* (the scene buffer RGBA16F, not R11G11B10F, f_80672260: recomp/game_patches.py; HDR set to
                                          Native with the PsychoV35 tone mapper: the temporal upscalers take only
                                          R11G11B10F, so Vanilla keeps it) */
 volatile uint64_t hos_step_probe = 0;   /* (f_80706be0's object, set by the lifted code when the frame-time hook is in this build; its
-                                            +0xd58 is the game clock in 1/60 s: nx2/oot_patches.py) */
+                                            +0xd58 is the game clock in 1/60 s: recomp/game_patches.py) */
 volatile uint32_t hos_frame_seconds_bits = 0;   /* (the frame's seconds as a float's bits for that hook, 0: the game's own step) */
 /* (2026-12-10, MS1) The count after this update's step is never behind the picture the player shows. A cutscene that
    shows a movie places its cues and its end by the count (f_83b5ec10 reads +760 as its timeline's frame), and the
@@ -383,7 +383,7 @@ volatile uint32_t hos_frame_seconds_bits = 0;   /* (the frame's seconds as a flo
    Dm_StaffCredit_0005 skipped 102 pictures and its staff-roll card (timeline frame 3892, 64.9 s) came ~1.5 s after its
    picture; the cutscene is as long as its movie (7343 frames, 7343 pictures), so with the count that far behind it never
    ended: the movie stopped, Dm_StaffCredit_0007 ("The End") and 0010 (the tapestry) never came, and the game stayed in
-   the stage behind it (adult Link in a void). The sages' cutscene before it was out of step too. The count now steps at
+   the stage behind it (the grown hero in a void). The sages' cutscene before it was out of step too. The count now steps at
    least to the time of the newest picture handed out (and one past the stream's last, as the console's count is once the
    last picture is taken). Never back, so a count ahead of its picture is left as it was; never more than 30 s at once (further behind
    than that is not this player's movie); and not while two movies hand out pictures (which is whose is not known).
@@ -432,7 +432,7 @@ static uint32_t movie_catch_up(uint64_t player, uint32_t n) {
 /* A movie's frame count while the frames' time is given (a Frame rate cap above 60): how many 60ths of a second this update of
    that movie player is worth, the rest carried to its next one, so the count the cutscene's cues are placed by keeps the clock
    as the movie's picture does (issue 1742: the narration ran ahead above 60 fps). 1, the game's own step, otherwise, and with
-   HOS_FPS_MOVIE=0 (for comparisons). Called by the lifted f_83b7c710 (nx2/oot_patches.py).
+   HOS_FPS_MOVIE=0 (for comparisons). Called by the lifted f_83b7c710 (recomp/game_patches.py).
    The step is more than 1 when a frame takes longer than a 60th (up to 4, realtime_step's longest), and the count then passes
    values over. The timeline does not need each one: it fires the events whose time lies between its last frame and the new one,
    walking a list sorted by time (f_8124cfc0, which the in-engine timelines run with a rate times the time step). Measured at 36
@@ -497,7 +497,7 @@ static int carry_fractions(void) {
     const int rate = __atomic_load_n((const int *)GP(mod + 0x2c8), __ATOMIC_RELAXED);
     return rate >= 15 && rate <= 60 && 60 % rate != 0;
 }
-/* (nx2/oot_patches.py patch_whole_frames) the whole frames a game counter at `at` takes for an amount of the frame step (its
+/* (recomp/game_patches.py patch_whole_frames) the whole frames a game counter at `at` takes for an amount of the frame step (its
    float's bits): with the frames' own time as the step, their fractions carried per counter; else cut as the game cuts it */
 #include "frame_whole.h"
 static FrameWhole frame_whole_state;
@@ -508,7 +508,7 @@ uint32_t hos_frame_whole(uint64_t at, uint32_t amount_bits) {
     ReleaseSRWLockExclusive(&frame_whole_lock);
     return whole;
 }
-volatile uint64_t hos_res_module = 0;   /* (f_831f3200's object, whose +0xe5c is the 3D's scale: nx2/oot_patches.py) */
+volatile uint64_t hos_res_module = 0;   /* (f_831f3200's object, whose +0xe5c is the 3D's scale: recomp/game_patches.py) */
 /* Quantize the time step to the engine's integer nominal rate. Keep debt from a short frame even when the minimum
    step is 1/60: discarding it made alternating short/long frames advance more game time than elapsed wall time.
    Keep at most four nominal frames of debt so unpaced fast presents cannot leave a long recovery. Steps beyond
@@ -631,7 +631,7 @@ static void realtime_step(int64_t now) {
     for (unsigned i = 0; i < count; i++) sum += samples[i];
     /* (longshot) A cap above 60: the engine's own rate is 60 / <whole display intervals>, and its controller puts 60 back over a
        higher +0x2c8 before the step is made from it, so every frame still stepped 1/60 s and the game ran fps / 60 times too fast.
-       The step is then the frames' own time at the two places the engine makes it (nx2/oot_patches.py, hos_frame_seconds_bits):
+       The step is then the frames' own time at the two places the engine makes it (recomp/game_patches.py, hos_frame_seconds_bits):
        this same average, at most 1/15 s as below and at least 1/240 s (a 1000th uncapped: a shorter frame stepped a 240th ran the
        game fast), and the rate under it stays the engine's, 60 at most.
        HOS_FPS_STEP=0, or a lift without the hook (hos_step_probe unset): the rate up to the cap, as before */

@@ -1,7 +1,7 @@
 // (longshot) The program cache: longshot_programs.bin (and its .idx) beside the game, what translation made, kept between runs; its
 // reads for play, the precompile, the prediction and the prepare; and the sizes of the prepare's worker pools.
 //
-// Not part of the translator stamp (nx2/translator_files.py: vk_shader.cpp, vk_bank.cpp, vk_state.h and the recompiler's
+// Not part of the translator stamp (recomp/translator_files.py: vk_shader.cpp, vk_bank.cpp, vk_state.h and the recompiler's
 // folders): a change here keeps every player's translated programs. What the cache is good for is program_cache_stamp: the
 // translator's stamp (translator_stamp, vk_shader.cpp) and kProgramCacheFormat below. A change to what a record holds or how it is
 // laid out (put_head/get_head, put_info/get_info, program_cache_save/program_cache_read, the file and index heads) must raise
@@ -67,6 +67,7 @@ size_t zstd_decompress_kept(void* dst, size_t cap, const void* src, size_t n) {
 #include "fallback_loaded.h"
 #include "fallback_size_policy.h"
 #include "vk_paths.h"
+#include "spirv_lean.h"   // (TURBO11)
 #include "vk_internal.h"
 #include "vk_progcache.h"
 #include "prepare_workers.h"
@@ -97,7 +98,7 @@ uint64_t program_cache_stamp() {
         uint64_t h = translator_stamp();
         const uint32_t format = kProgramCacheFormat;
         for (size_t i = 0; i < sizeof format; i++) h = (h ^ ((const uint8_t*)&format)[i]) * 1099511628211ull;
-        // (2026-11-23, PS5: the Kakariko gate hang's fix did not reach the cached programs) translator_stamp takes the
+        // (2026-11-23, PS5: the village gate hang's fix did not reach the cached programs) translator_stamp takes the
         // translation's switches from the environment table (_environ), and on the console a switch longshot_env.txt set was not
         // in it: with RX_VK_MESH_NOCULL set the cache was still taken whole (newlogs41/42: 46,606 keys kept), so the task
         // programs translated without it were used and mesh_nocull (which reads getenv) never ran. Read here by getenv, so a set
@@ -324,7 +325,7 @@ void disk_init() {
                     scanned++;
                 }
                 if (scanned) idx_whole = false;
-                // (2026-12-10, LL1: Lon Lon Ranch's white grass) emit_spirv.h's records area grew 64 -> 96 MB, which only the
+                // (2026-12-10, LL1: the ranch's white grass) emit_spirv.h's records area grew 64 -> 96 MB, which only the
                 // mesh fallback's programs are translated with, so only those go: the translator's stamp is pinned
                 // (ps5/shader_stamp_pin.txt) and the other ~96 % of the cache stays. The fallback records written before the
                 // offset in longshot_fallback_records.txt (version, the cache's stamp, offset) are not taken, and are
@@ -348,7 +349,7 @@ void disk_init() {
                 size_t fb_dropped = 0;
                 for (const auto& [key, d] : order) {
                     // (LL1 A/B: RX_VK_FALLBACK_OLD=1 takes the fallback records from before the 96 MB area and leaves out the
-                    // ones translated since, so this build draws the mesh fallback exactly as before: Lon Lon's grass white again)
+                    // ones translated since, so this build draws the mesh fallback exactly as before: the ranch's grass white again)
                     static const bool fb_old = env_on("RX_VK_FALLBACK_OLD");
                     if ((d.kind & 4) && (fb_old ? (uint64_t)d.at >= fb_from : (uint64_t)d.at < fb_from)) {
                         fb_dropped++;
@@ -601,6 +602,59 @@ bool program_cache_payload(const uint8_t* stored, size_t stored_size, uint32_t k
     return true;
 }
 
+// ---- (2026-12-24, TURBO11 / GM1, GM2, SL1, SL2: spirv_lean.h) the translated shaders made leaner on their way to the driver ----
+namespace {
+std::atomic<int64_t> lean_modules{0}, lean_seen{0}, lean_ns{0}, lean_loads{0}, lean_own{0}, lean_signs{0}, lean_perspective{0}, lean_words_in{0}, lean_words_out{0};
+}
+uint32_t spirv_lean_passes() {
+    static const uint32_t passes = [] {
+        const char* e = getenv("RX_VK_SPV_LEAN");
+        uint32_t n = e && *e ? (uint32_t)atoi(e) & spirv_lean::kAll : spirv_lean::kAll;
+#ifndef __PROSPERO__
+        n = e ? n & ~spirv_lean::kPointers : 0;   // (made for the console: its page table's windows, its driver)
+#endif
+        if (env_on("RX_VK_NO_FOLLOW")) n &= ~spirv_lean::kPointers;   // (no page table)
+        return n;
+    }();
+    return passes;
+}
+void spirv_lean_code(VkShaderModuleCreateInfo& ci, std::vector<uint32_t>& kept) {
+    const uint32_t passes = spirv_lean_passes();
+    if (!passes || ci.codeSize < 24 || ci.pCode[2]) return;   // (the translator's alone: no other maker's modules say 0 there)
+    static thread_local spirv_lean::Scratch scratch;
+    const auto t0 = std::chrono::steady_clock::now();
+    spirv_lean::Info i{};
+    const bool leaner = spirv_lean::rewrite(ci.pCode, ci.codeSize / 4, passes, kept, scratch, &i);
+    lean_seen.fetch_add(1, std::memory_order_relaxed);
+    if (leaner) {
+        lean_modules.fetch_add(1, std::memory_order_relaxed);
+        lean_loads.fetch_add(i.loads, std::memory_order_relaxed), lean_own.fetch_add(i.own, std::memory_order_relaxed);
+        lean_signs.fetch_add(i.signs, std::memory_order_relaxed), lean_perspective.fetch_add(i.perspective, std::memory_order_relaxed);
+        lean_words_in.fetch_add((int64_t)ci.codeSize / 4, std::memory_order_relaxed), lean_words_out.fetch_add((int64_t)kept.size(), std::memory_order_relaxed);
+        ci.codeSize = kept.size() * 4, ci.pCode = kept.data();
+    }
+    lean_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
+}
+uint64_t pipe_files_stamp() {
+    const uint32_t passes = spirv_lean_passes();
+    return passes ? program_cache_stamp() ^ ((uint64_t)spirv_lean::kVersion << 8 | passes) * 0x9e3779b97f4a7c15ull : program_cache_stamp();
+}
+std::string pipe_files_path(const char* name) {
+    // (a folder of their own, beside the others: RX_VK_SPV_LEAN=0 finds those as they were)
+    if (!spirv_lean_passes()) return cache_path(name);
+    (void)cache_path("");
+    return game_sub_path("cache/lean", name);
+}
+void spirv_lean_log() {
+    const int64_t seen = lean_seen.load();
+    if (!seen) return;
+    logf("vk: leaner shaders (RX_VK_SPV_LEAN=%u): %lld modules given to the driver, %lld made leaner (%.1f MB -> %.1f MB, %.2f ms each): %lld pointer load functions by the "
+         "page table alone (GM1), %lld loads of lights from their buffer (GM2), %lld signs (SL1), %lld attributes' perspective (SL2)", spirv_lean_passes(),
+         (long long)seen, (long long)lean_modules.load(), lean_words_in.load() / 262144.0, lean_words_out.load() / 262144.0,
+         lean_ns.load() / 1e6 / (double)seen, (long long)lean_loads.load(), (long long)lean_own.load(), (long long)lean_signs.load(),
+         (long long)lean_perspective.load());
+}
+
 /// The kept variants of key read from the file (in: a handle on it, used under mu when given) and made ready, to variants
 // ---- (PS5 heap) Lazy shader modules ----
 // klog_7's heap report (host/ps5/heap_prof.c): of ~2.0 GB in use, ~356 MB were VkShaderModules of the programs the program cache
@@ -687,6 +741,8 @@ VkShaderModule lazy_pack(Stage& st, const std::vector<uint32_t>& spirv, uint64_t
     st.packed = p;
     return reinterpret_cast<VkShaderModule>((uintptr_t)p.get() | 1);
 }
+thread_local uint8_t* lazy_id_to = nullptr;   // (TURBO11.1 / MI2: lazy_id_watch)
+thread_local uint32_t* lazy_id_n = nullptr;
 /// A real module of a stand-in's SPIR-V (VK_NULL_HANDLE: not made)
 VkShaderModule lazy_make(VkShaderModule tagged) {
     const PackedSpirv* p = lazy_of(tagged);
@@ -710,10 +766,14 @@ VkShaderModule lazy_make(VkShaderModule tagged) {
     }
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = spirv.size() * 4, ci.pCode = spirv.data();
+    static thread_local std::vector<uint32_t> leaner;   // (TURBO11, GM1)
+    spirv_lean_code(ci, leaner);
+    Shrink shrink_leaner{leaner};
     VkShaderModule m = VK_NULL_HANDLE;
     // (not the guarded call: this runs inside guarded_graphics / guarded_compute's armed window, and the guard's jump buffer
     // is one per thread: a guard here would replace theirs and disarm it for the pipeline build. radv's module is a copy)
     if (vkx::vkCreateShaderModule(dev.device, &ci, nullptr, &m) != VK_SUCCESS) return VK_NULL_HANDLE;
+    module_id_ask(m, lazy_id_to, lazy_id_n);   // (MI2; nowhere to put it: nothing)
     lazy_made++;
     return m;
 }
@@ -1206,6 +1266,7 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
     return true;
 }
 }   // namespace
+void lazy_id_watch(uint8_t* id, uint32_t* n) { lazy_id_to = id, lazy_id_n = n; }   // (TURBO11.1 / MI2: vk_programs.h)
 bool program_cache_complete(Program& p) {
     std::lock_guard lk(light_mu);
     return complete_from(p, disk_in, &disk_mu);

@@ -61,7 +61,7 @@ class GpuWriteHistory {
             for (; it != index.ranges.end() && it->first.first < hi; ++it) {
                 auto& image = it->second;
                 if (lo >= image.end) continue;
-                // (2026-11-21, base PS5: the sky's clouds and the Temple of Time's light shafts gone for a frame) a buffer
+                // (2026-11-21, base PS5: the sky's clouds and the old temple's light shafts gone for a frame) a buffer
                 // write that covers only part of a drawn image's storage does not hand the image back to guest memory: its
                 // memory never had the drawn texels, and the whole image was uploaded from it, the part the write missed as
                 // whatever the memory held. klog_58: a compute buffer of 0xafc80 bytes written every frame at 0x10000ce4600

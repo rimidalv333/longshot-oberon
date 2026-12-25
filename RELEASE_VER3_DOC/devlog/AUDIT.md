@@ -27,7 +27,7 @@ thread with the game one frame ahead, so a frame costs the **larger** of game re
 replay plus the render thread's own work in series. Every log since 11-18 says
 `Threaded rendering: Auto: off (not safe on this run: RX_VK_CAPTURE)`. The A1-test (ANALYSIS-2026-11-21, CHANGES-2026-11-22)
 was proposed and never run.
-- Why it was off: it needs the submit-time capture (`RX_VK_CAPTURE=1`: written pages copied at each submit, because OoT
+- Why it was off: it needs the submit-time capture (`RX_VK_CAPTURE=1`: written pages copied at each submit, because the game
   rewrites double-buffered data right after a submit with no fence). The cost was estimated at "1-2 GB" on 11-17, **assuming
   VRAM mirrors**; the console has unified memory and reports no pool mirrors (`mirrors 0 (0 MB)`), so the real cost is the
   pages written per submit, kept about one frame. Nobody has measured it.
@@ -81,7 +81,7 @@ Local clone: `sources\LongshotN876` = a845154d. Newest: nightly-920-01d6878b. Co
 | PR | Nightly | What | For us |
 | --- | --- | --- | --- |
 | #2281 | 894 | Capture sizes admitted while keeping loading spares (memory) | **Read first**: S1's capture memory |
-| #2666 | 884 | Reused box light starts neutral (Ganon's Castle dark squares) | Correctness: take |
+| #2666 | 884 | Reused box light starts neutral (the last castle dark squares) | Correctness: take |
 | #2736 | 900 | Foliage impostor views blended on the performance path | Check: visual/perf, foliage is our heaviest path |
 | #2743 | 900 | Lens eye pass finds the multiply before mapping program uses | Small perf: take if clean |
 | #2778 | 912 | Shared SPIR-V store compacted during preparation | Check (memory: ON-THE-TABLE #7 "packed SPIR-V ~240 MB"); must not touch stamped files |
@@ -97,7 +97,7 @@ Local clone: `sources\LongshotN876` = a845154d. Newest: nightly-920-01d6878b. Co
 - Native TLS (local-exec) for host and renderer since 11-18; only the RADV archive keeps the wrapper's emulated TLS (RADV's
   command recording uses little TLS: not worth a driver rebuild for this alone).
 - Descriptor reuse, push descriptors, slot generations: in place; ~300 of ~2,000 draws a frame keep their neighbour's set,
-  which matches OoT's texture changes (RESEARCH-DRAWS T5 conclusion holds).
+  which matches the game's texture changes (RESEARCH-DRAWS T5 conclusion holds).
 - GPU unswizzle on for big textures; readback waits ~0.28 ms/frame.
 - Parallel replay: measured on the console (mixed, crashed once), removed upstream, refused by the recorder thread: leave.
 
@@ -128,7 +128,7 @@ thread on even though Auto calls that unsafe. Results against the earlier runs (
   **14-17 ms idle a frame**: S1's headroom, measured. Busy scenes 1,900-2,500 draws at 30.0 fps.
 - "Rough": shown-apart spread around 16.7 ms widened (bucket edge 17 ms: mostly 15-18 ms, ±1 ms jitter), plus about one
   game frame more input latency that the hand-over→shown number does not count (the game runs a frame ahead). And without
-  the capture, OoT's rewrites after a submit can land in a frame being replayed (one-frame wrong data): ask the user.
+  the capture, the game's rewrites after a submit can land in a frame being replayed (one-frame wrong data): ask the user.
 - Host heap ~1,750 MB against ~1,450-1,560 in lsfg12 (the render thread's queues: 127-181 jobs queued at a present).
 - Next for S1: capture on with a small spare ceiling (`RX_VK_CAP_SPARE_MB`, Longshot #2281: the capture's spare pool has a
   byte ceiling, their default the card's 768 MiB; on the console start at 128-256), first alone, then with RX_VK_ASYNC=1;
@@ -138,7 +138,7 @@ thread on even though Auto calls that unsafe. Results against the earlier runs (
 draw passes 4.58 ms (24 %), **compute dispatches 4.25 ms (22 %, ~194 a frame, ~22 us each)**, **frame generation 2.5-3.1 ms
 (14 %; 0.4 on the title)**, barriers ~1.3 ms (~600 a frame), FSR 3.1 ~1.2 ms (accumulate 0.58), 5.1 ms between spans.
 Conclusions: FG on an async compute queue takes ~2.7 ms off the graphics queue; the dispatches (mostly the mesh fallback's and
-OoT's culling) cost as much GPU as every draw pass: RESEARCH-DRAWS T3 (batch them at the game's barriers) is a GPU lever too.
+the game's culling) cost as much GPU as every draw pass: RESEARCH-DRAWS T3 (batch them at the game's barriers) is a GPU lever too.
 
 **BE1b works:** armed at 872 MB free and let go of 12 textures at once. When due with nothing to do, every old texture is
 GPU-drawn (the TH1 pass already took the uploaded ones): the lsfg12 silence was the 30-present gate plus that.
@@ -146,16 +146,16 @@ GPU-drawn (the TH1 pass already took the uploaded ones): the lsfg12 silence was 
 
 ## 9. Upstreams pulled 11-29 (sources\LongshotN920 = 01d6878b, sources\Rekarina201 = v2.0.1)
 Note: both clones were made with --reference from WSL; their alternates point at /mnt/z/...; in the device VM use
-`GIT_ALTERNATE_OBJECT_DIRECTORIES=$HOME/mnt/OOTremake/sources/LongshotN876/.git/objects` (or Rekarina127's).
+`GIT_ALTERNATE_OBJECT_DIRECTORIES=$HOME/mnt/GAMEremake/sources/LongshotN876/.git/objects` (or Rekarina127's).
 
 **Longshot 876→920 (44 commits), verdicts:** #2281 capture spare admission (vk_memory.cpp, 35 lines): **take with S1**.
 #2182 RX_VK_QUEUE_PRIORITY / PRESENT_PROBE (vk_main, vk_replay +397): maybe, for async compute priority. #2743 lens eye pass:
 **no** (gpu/vk/eden: stamped). #2778 SPIR-V store compaction (spirv_pack.h format): no for now (re-preparation risk).
-#2666 box light, #2736 foliage impostors: game "site" patches (game/oot_sites.c, sites.toml): our tree has no game/ sites
-mechanism (nx2 lifter): would need re-expressing as nx2 patches and a re-lift; #2666 is a Ganon's Castle correctness fix,
+#2666 box light, #2736 foliage impostors: game "site" patches (game/game_sites.c, sites.toml): our tree has no game/ sites
+mechanism (recomp lifter): would need re-expressing as recomp patches and a re-lift; #2666 is a last castle correctness fix,
 worth it at the next re-lift. #2684 (Rust builder), #2036 (Havok cloth, 91 files, game CPU): no. The rest: PC only.
 
-**Rekarina 1.2.8→2.0.1** (own C runtime: ideas, not patches; docs/oot-notes.md +2,058 lines is the record):
+**Rekarina 1.2.8→2.0.1** (own C runtime: ideas, not patches; docs/game-notes.md +2,058 lines is the record):
 - *Room for the next map* (11-25 night): the left map's textures go behind the loading screen when free room is under
   LOAD_ALL_ROOM_MB (1,536) whatever the budget, because the next map adds 1.3-1.45 GiB. Ours (ZP2/ZP3) acts after the load
   and 30 presents later; lsfg12 arrived at 568 MB and fell to 419. **Candidate ZP4: purge during the dark run when room <
@@ -197,7 +197,7 @@ jumping up). **FS1** (shaders, built 11-30, needs `_tools/build_fg_shaders.sh` i
 stays black (fg_hud_composite.comp); a piece over 1600 cells (~5 % of the picture) is an overlay, never moved (fg_hud_track.comp).
 The archway's sparkles during the fade itself look like the particle problem (M3), not the fade.
 
-**Issue 2, Link white then see-through for ~1 s at the first water contact (video 2):** consecutive frames, so the renderer,
+**Issue 2, the hero white then see-through for ~1 s at the first water contact (video 2):** consecutive frames, so the renderer,
 not FG. Most likely his wet look's new textures deferred by the upload budget and sampled as the placeholder. **CD1**
 (vk_draw.cpp): a skinned (character) draw never defers its new textures (`RX_VK_DEFER_CHARACTERS=1`: as before). If it still
 happens, a run with `RX_VK_UPLOAD_BUDGET_MS=0` decides between deferral and a pipeline built on first use.
@@ -219,9 +219,9 @@ as PA1 found on 11-28): **out**. Launch 4 `RX_VK_FG_LOWLAT=0`: late 0.9 %, 12-17
 4.log (normal env + dumps): 82 % at 12-17 ms (scene-dependent).
 
 **The "30 fps" scripted sequences, settled by 4.log + img_dump\transition (dumps 000-020):** 000-015 = title and file select
-(no chain there: correct), 016 the loading black, 017-020 Link with the ocarina and the song's close-ups (Sun's Song). In the
+(no chain there: correct), 016 the loading black, 017-020 the hero with the flute and the song's close-ups (the day song). In the
 song the chain ran (game_have 1, HUD-less frames) and the made frames are **real motion**, not blends (crops: one sharp hand
-between its places; Navi single, her wings torn at the edges). What was wrong was the **game's own rate: 21.9 → 28.2 → 29.3 fps**
+between its places; the guide single, her wings torn at the edges). What was wrong was the **game's own rate: 21.9 → 28.2 → 29.3 fps**
 in that stretch (walk-in after the load, new close-up textures: slow submits of 15-35 ms, uploads). Fixed 2x of 26 fps is ~52
 fps on a 60 Hz screen: frames land unevenly on refreshes and it reads as 30. Two fixes: fewer upload stalls (texture creation off
 the replay thread, ON-THE-TABLE #3 / Longshot #2330), and **Auto frame generation** (a frame at each refresh, its own t).
@@ -248,13 +248,13 @@ Water (CD1): fixed, confirmed by the user.
 **Pacing:** Auto (`RX_VK_FRAMEGEN_MULT=1`, logs 5-7) is worse on the console: 8.4-10.1 % of frames shown over 25 ms apart (missed
 refreshes, felt as hard drops) against 1.5-1.6 % at 2x; log 5 cut 417 sets. `RX_VK_PRESENT_QUEUE=1` never engaged (no line either
 way: the queue was not made). The user confirms: both off feels better. Keep fixed 2x; the fix remains PQ1.
-**Transitions at "30 fps" (videos: Sun's Song end, tunnel):** in fades the frame-to-frame change alternates big/small and the
+**Transitions at "30 fps" (videos: the day song end, tunnel):** in fades the frame-to-frame change alternates big/small and the
 brightness comes in equal pairs: HC1 laid the new frame's T over the made scene, so a fade (a black layer after the upscale)
 stepped at 30. **FS2** (fg_hud_composite.comp + vk_framegen.cpp, two more bindings: the frame before's presented picture and
 scene): where the layer is a darkening alone and stays put, T at the made frame's time = mix(T before (presented/scene by
 luminance), T now, t), over the made scene. Also supersedes the black-frame speck leak that FS1 left (video 1: specks on made
 frames 78/80/82 only). Needs `_tools/build_fg_shaders.sh` again.
-**The "light thing" (video 3, a Kakariko building):** the facade is shadowed from afar and fully lit up close, every time Link
+**The "light thing" (video 3, a village building):** the facade is shadowed from afar and fully lit up close, every time the hero
 walks to it: distance-based. Every run since lsfg11 used the 75 % static shadow map (9216x9216). Leading suspect: the 75 % map
 near the camera. **SM1** (vk_texture.cpp): `RX_VK_SHADOW_MAP_SIZE=100` honoured on the PS5 only while free memory > reserve +
 band + 640 MB at its creation, else 75 % with a log line. BC2C itself is active in log 7 (128 BC1 against 2,030 BC7/BC3) and
@@ -287,7 +287,7 @@ map: open, next a per-pass look at that spot.
 against work/ps5/link/llvm-pie.elf (image base 0x400000): thread_entry → game f_82149590 (the NPLN worker) → f_8504e400 →
 f_8504ae60 → f_8504d000 → hle nn::os::LockMutex → obj (obj_mutex_ix) on a MutexType at a garbage pointer (0x1000000008:
 neither guest 0x4_xxxx_xxxx nor host heap 0x20_xxxx_xxxx). Every launch also shows "nn.npln.Worker waiting 10 s; held by
-nn.npln.Worker". NPLN (Nintendo's network services, built into the game) runs with every nifm/socket call stubbed. **NP1**
+nn.npln.Worker". NPLN (the console's network services, built into the game) runs with every nifm/socket call stubbed. **NP1**
 (host/hos_thread.c): on the PS5 a thread named nn.npln* is not started (marked started, no host thread: WaitThread and
 DestroyThread return at once; hos_thread_destroy handles a null handle). Log: `thread nn.npln... not started ... (NP1)`.
 `HOS_NPLN=1`: as before. Risk: game code waiting for an NPLN reply; to watch on the first boots.
@@ -303,7 +303,7 @@ pixels disagree in a fade with the camera moving and GH1 takes the nearer frame'
 (fg_synth3.comp): that pixel brought toward the other frame's brightness by t with FA1's 1/16-luma ratio (clamped 0.8-1.25: a fade
 moves a few % a game frame; a bright thing crossing a dark one cannot scale a pixel by more than an eighth); where either place is
 black at 1/16 (the last step into black, the first out of it: the tunnel's specks), the two samples blended by t.
-**Stairs:** dump 019 is the sunny Kakariko stairs mid-pan (98 % of the steps' moving pixels on the game's vector). Offline, the
+**Stairs:** dump 019 is the sunny village stairs mid-pan (98 % of the steps' moving pixels on the game's vector). Offline, the
 steps' disagreeing pixels: now 1.38 %, looser band 0.65 %, brightness-relative 0.61 %, both 0.46 % (legs unchanged). **FS3**
 (fg_synth3.comp): with the game's vector, the misfit scaled by 0.25 / max(0.25, the pair's brightest channel) and judged on
 0.10-0.25; the search's vector keeps 0.05-0.16. `_tools/build_fg_shaders.sh` now compiles fg_synth3 too. Backup `before_fs3`
@@ -330,7 +330,7 @@ switch: re-preparation). Next: RX_VK_PASS_TIMING=2 at the building (per-program 
 
 ## 18. 11.log (PRESENTS_AHEAD=2, PASS_TIMING=2) and FA2 (11-30, ~02:55)
 PRESENTS_AHEAD=2 changed nothing: heavy area 21.5-29.8 fps, presents still waited 11-17 ms for the main thread's signal, render
-thread idle 12-14 ms a frame. The limit is upstream's own note (vk_replay.cpp "Frame overlap"): OoT's main thread waits once a frame
+thread idle 12-14 ms a frame. The limit is upstream's own note (vk_replay.cpp "Frame overlap"): the game's main thread waits once a frame
 for the fence of the frame before's present (0x8042cde0) and signals its next frame only after it, so the render thread gets frame N
 once the GPU has finished N-1. Longshot's "frame ahead" code is counters only (measuring whether answering early is safe); our logs
 read "100.0 % of them took nothing that came with the signal". The present poll itself is already answered at once (Hookshot PR
@@ -364,14 +364,14 @@ there). Backup `before_dc1`.
 frames>` skips the title. Log "a fade at game frame N (luma a -> b) (FD5)". Backup `before_fd5`.
 Tarball `rs1_dc1_fd5_1130.tgz`.
 
-## 20. Galaxydog PS5 (Star Fox, NS2, github.com/Noentiendosw2/Galaxydog-ps5) compared, and WS1 (11-30, ~04:00)
+## 20. Galaxydog PS5 (Star Fox, the original console, github.com/Noentiendosw2/Galaxydog-ps5) compared, and WS1 (11-30, ~04:00)
 Same stack as ours: static recompilation of the ARM64 code, NVN on Vulkan, RADV linked in (the same PS5_Vulkan revision 7f492b4c),
 base PS5, no mesh shaders, nongg. Its "4K60" is the author's claim with caveats: at 4K 70-75 % of the game at 60, dips to 30-35;
 1080p 90-95 %, dips to 50-55; worst case Corneria 38-45 fps at 3,500-4,100 draws. Its own notes: resolution barely matters, the
 CPU is the limit, the game and its command translation run one after the other each frame (no render thread; "next lever, not
-done"). Star Fox is a far lighter game per frame than OoT's towns, and it has no frame generation. What it did that we did not:
+done"). Star Fox is a far lighter game per frame than the game's towns, and it has no frame generation. What it did that we did not:
 - **RADV's wait sleep** (their patch 0001): the console winsys spins 1.5 ms then sleeps 1 ms between checks, so GPU work done just
-  after the spin is seen up to 1 ms late; a game that waits for a fence every frame (OoT at 0x8042cde0) runs in step with it.
+  after the spin is seen up to 1 ms late; a game that waits for a fence every frame (the game at 0x8042cde0) runs in step with it.
   **WS1**: `--wrap=radv_ps5_sleep_us` (ps5/tools/link.py and link.sh) and `__wrap_radv_ps5_sleep_us` in host/ps5/win32_ps5.c;
   opt-in `RADV_PS5_WAIT_SLEEP_US=100` (20-1000; unset: 1 ms as before). No driver rebuild. Backup `before_ws1`.
 - Per-draw CPU work (texture-binding cache across frames −15 %, skip redundant binds −10 %, versioned binding state −6 %): ours
@@ -385,7 +385,7 @@ Tarball `ws1_1130.tgz`.
 - FA2 (HOS_NVN_FENCE_EARLY=1) brought the first-water-entry flash back (user): letting the main thread go at the replay instead of
   the GPU lets a CPU read of GPU-written data see the frame before's. FA2 is unsafe as it stands: leave it off.
 - Pacing in 14.log is the same as 12/13 (55 % 12-17 ms, 41.5 % 17-25): RX_VK_FG_SNAP was not set, so RS1 is still untested.
-- Rekarina's notes (oot-notes.md 2026-11-07): static geometry casts no cascade shadows by design (baked RBake lightmaps; the cascades
+- Rekarina's notes (game-notes.md 2026-11-07): static geometry casts no cascade shadows by design (baked RBake lightmaps; the cascades
   hold foliage and characters), so a building's shadow is the static shadow map and the lightmaps, not the sun's cascades. The
   "names texture #4855 (format 9 = VK R8_UNORM) for a depth comparison: bound as nothing" lines are stale light-table entries
   (element 10 only), not the wall's shadow.
@@ -430,7 +430,7 @@ Note: a texture made small (skip > 0, one layer) is kept as RGBA8, not BC (vk_te
 little against BC1/BC7 at its own size.
 **DP1** (opt-in `RX_VK_DUMP_PAD=1`): L1 + R1 + R3 dumps the next frame (8 at most) to /data/hookshot/fdump; with
 `RX_VK_DUMP_W=192 RX_VK_DUMP_COLOR_ONLY=1` the late passes (the shadow mask, the lighting) fit the 160 MB dump guard.
-**Wall shadow:** DC1 ruled the clamp out. Per Rekarina (oot-notes 2026-11-23): buildings' shadows are the 12288 static map, read in
+**Wall shadow:** DC1 ruled the clamp out. Per Rekarina (game-notes 2026-11-23): buildings' shadows are the 12288 static map, read in
 one of five full-screen mask passes (RGBA8 at scene size, MIN-blended; G hard shadows). Nothing in the logs explains near/far yet;
 the video shows the roof's shadow on the facade present from afar and gone up close (no frame-to-frame flicker, so not FG). The
 handover's old note "RX_VK_ASTC_COLOR_BC7=1 breaks shadows up close on some buildings" ties near shadows to texture encoding; the
@@ -442,7 +442,7 @@ Backups: before_dp1, before_pq0, before_pq1, before_rp1, before_ft1. Tarball `pq
 - **Wall/vine shadows: fixed by `RX_VK_ASTC_BC1=0`** (user, 16.log; no dump needed). RX_VK_ASTC_COLOR_BC7=1 (colour maps BC7, aux still BC1)
   had not fixed it, so the cause is the **aux (linear) maps as BC1**: BC1 puts a block's colours on one line through RGB, and a
   mask/occlusion map's independent channels bleed into each other. **AB1** (`RX_VK_ASTC_AUX_BC7=1`): aux maps BC7, colour maps BC1 as
-  before: the shadow fix at half the memory cost of BC1=0, and Link's colour textures stay BC1 (colour BC7 went with the first-water
+  before: the shadow fix at half the memory cost of BC1=0, and the hero's colour textures stay BC1 (colour BC7 went with the first-water
   flash before, declogs 7). The fountain flash came back in 16.log with BC1=0; AB1 is the candidate to keep both right.
 - **Pacing:** presents 12-17 ms apart 86.6 % (15: 75.8, 13: 58.9), 17-25 9.8 %. Pass timing off: the render thread's jobs 18-24 ms a
   heavy frame (27.4 before). The game: 28-30 fps in most 120-present windows, dips to 21-27 in the heavy ones (the main thread ->
@@ -460,7 +460,7 @@ Backups: before_dp1, before_pq0, before_pq1, before_rp1, before_ft1. Tarball `pq
   depth) among the 3x3 render texels. Stairs region: search-chosen 3.72 % -> 2.79 %, misfits 1.32 -> 1.04 %; with
   `RX_VK_FG_GAMEMV_TRUST=0.16 RX_VK_FG_GAMEMV_BIAS=0.06` as well, search-chosen 1.25 %. Without the shader rebuild the C++ side
   is harmless (an extra binding and push word the old shader ignores).
-- **Transitions/ocarina at 30:** in those windows the game's motion is missing (SY1: 312-574 of 600 frames with it, 600 in play),
+- **Transitions/flute at 30:** in those windows the game's motion is missing (SY1: 312-574 of 600 frames with it, 600 in play),
   so the made frames come from the image search, which fails on fading brightness. Needs one fade dump to fix with evidence: FD5
   is automatic (`RX_VK_FG_DUMP=1 RX_VK_FG_DUMP_FADE=1 RX_VK_FG_DUMP_SKIP=1800`, no button), then copy /data/hookshot/fgdump.
 Backups before_ab1, before_fs5. Tarball `ab1_fs5_1130.tgz`.
@@ -498,7 +498,7 @@ Backup before_fs6. Tarball `fs6_1130.tgz`.
 
 ## 26. 20.log + video 2026-11-30_15-23-02: PQ1 regressed, FS6b (11-30, ~15:45)
 - **PQ1 (RX_VK_FG_ASYNC_PRESENT) is a regression: off.** 19/20.log (the only runs where it engaged): presents 12-17 ms apart 75-77 %
-  (92 % in 17/18), and the game itself slower: 18-27 fps windows in Hyrule Field, the main thread 15-21 % busy, presents waiting
+  (92 % in 17/18), and the game itself slower: 18-27 fps windows in the open field, the main thread 15-21 % busy, presents waiting
   18-28 ms for its signal, the render thread idle 20-24 ms a frame: the chain waits on the present side (the pacing thread holding
   each set through its CPU wait for the set's GPU work and its compute-queue present, so the replay's next set waits). The video's
   "screen shifts" are whole frames ~10 frames old shown for one frame (frame 286: the camera of frames ~266-280), a present of a stale
@@ -512,7 +512,7 @@ Backup before_fs6. Tarball `fs6_1130.tgz`.
 Backup before_fs6b. Tarball `fs6b_1130.tgz`.
 
 ## §27 FS7 — transition specks (2026-11-30)
-User screenshots after 22.log: light specks along every edge against the sky during the Kakariko-stairs fade. These are made-scene
+User screenshots after 22.log: light specks along every edge against the sky during the village-stairs fade. These are made-scene
 pixels carried across edges by the synth, which the fade branches (FS2/FS6b) then darkened by T and laid out. FS7 (fg_hud_composite.comp,
 fade_clamp): inside a fade only, the made-scene pixel is clamped to the 3x3 min/max of scene_cur and scene_prev in linear light.
 Non-fade pixels untouched. Backup: _port1125b/before_fs7. Not compiled here (no glslang): rebuild headers with _tools/build_fg_shaders.sh.
@@ -544,7 +544,7 @@ Backup before_ss2.
   likely the synth's (fade pixels the pair disagrees on), not the composite's. Needs one fade dump (RX_VK_FG_DUMP_FADE=1).
 - GH2 (fg_synth3.comp): pixels whose scene motion is >0.75-1.5 px count as moved whatever their colour change (no plain-blend
   double image on low-contrast pans: the pillar/basket, the flags); partial agreement mixes the two samples only from 0.4-0.8.
-- MN2 (vk_framegen.cpp synth_pass_frames): with hos_oot_menu_open(), the search's motion only (synth2), not stale GM1.
+- MN2 (vk_framegen.cpp synth_pass_frames): with hos_game_menu_open(), the search's motion only (synth2), not stale GM1.
   RX_VK_FG_MENU_SEARCH=0 reverts. Backups before_gh2.
 
 ## §31 28.log dumps (fgdump 000-014): CUT1 / MN3
@@ -552,15 +552,15 @@ Backup before_ss2.
 - 007-012: menu slides; made frames sit near the frame before (|M-A| 2-3.6 vs |M-B| 4-7): the menu's "sluggish" feel; the
   search does not lock onto the ~85 px panel slide. Not fixed.
 - CUT1 (vk_framegen.cpp synth_pass_frames): |cam| > 35 % of the width/height -> t = 0 (the frame before). MN3: same for 300 ms
-  after hos_oot_menu_open() changes (menu open/close outlines, user's screenshot). RX_VK_FG_CUT=0 off. Backup before_cut1.
+  after hos_game_menu_open() changes (menu open/close outlines, user's screenshot). RX_VK_FG_CUT=0 off. Backup before_cut1.
 - User: GH2 build "looks like real 60", stairs fixed. RX_VK_TRANSLATE_WAIT_MS=12 helped turning hitches. Wall shadow still
   pops with SS2 active: SS2 ruled out (kept, harmless).
 
 ## §32 29/30.log + 4 videos: CG2 confidence gate, PI1
 - 30.log: CUT1/MN3 fired (2 cuts, menu open/close) yet fragments remain. Videos: options list scrolling -> made frames torn in
-  strips (rows alike: the search locks onto the wrong row); ocarina prompts/audio-input buttons popping in -> torn outlines.
+  strips (rows alike: the search locks onto the wrong row); flute prompts/audio-input buttons popping in -> torn outlines.
 - Offline (an.py synth2/3 on the dumps), share of moved pixels unexplained (agree<0.5): play with scene motion 2.4-8.6 %
-  (hookshot, latest-record, transition), cut 13.4 %, menu dumps (synth2) 30-60 %, but old synth2 play (Kakariko) 16-48 %.
+  (hookshot, latest-record, transition), cut 13.4 %, menu dumps (synth2) 30-60 %, but old synth2 play (the village) 16-48 %.
 - CG2: fg_synth2/3 write alpha 1/0.5/0 (still/explained/unexplained); new fg_gate.comp counts (1/16 samples, one atomic per
   group) and replaces the made frame with the frame before when unexplained >= 15 % (scene synth; RX_VK_FG_GATE_PCT) or 25 %
   (image search with a menu up; RX_VK_FG_GATE_MENU_PCT), 45 % otherwise, and >= 3 % of the picture moved. RX_VK_FG_GATE=0 off.
@@ -574,14 +574,14 @@ Backup before_ss2.
   frames clean). The fade-composite branches still leak undimmed made-scene pixels at disocclusions. Not chased further.
 - CG3 (fg_gate.comp mode 3 + vk_framegen.cpp): the presented frames' luma (encoded^2) summed per quarter on the GPU; when every
   quarter changes the same way by >= RX_VK_FG_GATE_FADE % (5) the made frame is the frame before. Offline on the videos: the
-  stairs fade gated 9 of its game frames, the Kakariko pan 0 of 444, the night ocarina 0 of 39. stat image 16x1; push 24 B.
-- Night ocarina: made frames show a strip of the bottom bar's text under the new "Practice audio input" button: suspect HB1
+  stairs fade gated 9 of its game frames, the village pan 0 of 444, the night flute 0 of 39. stat image 16x1; push 24 B.
+- Night flute: made frames show a strip of the bottom bar's text under the new "Practice audio input" button: suspect HB1
   (HUD piece tracking) matching the new button to the text bar. Test: RX_VK_FG_HUDTRACK=0.
 - Menu at 30 while moving is CG2 working as intended (scrolling/sliding UI cannot be interpolated from pictures alone).
 - Backup before_cg3. Shader script already builds fg_gate.
 
 ## §34 MU1 menu at 60, AC1 actors (opt-in)
-- MU1 (host/nn_vi.c fps_refresh): HOS_MENU_60=1: with the 30 cap (HOS_PERF_30) and hos_oot_menu_open(), the cap goes to 60
+- MU1 (host/nn_vi.c fps_refresh): HOS_MENU_60=1: with the 30 cap (HOS_PERF_30) and hos_game_menu_open(), the cap goes to 60
   (as the movie pacing does), back to 30 a quarter second after the menu's last update. Logs "(MU1)".
 - AC1 (fg_synth3.comp + vk_framegen.cpp, push 36->40): RX_VK_FG_ACTOR=1: where the scene's motion (which carries the skinned
   draws' own: 31.log "the temporal chain's motion (the skinned draws' own in it)") differs from its 12-px neighbours' by >1 px,
@@ -594,21 +594,21 @@ Backup before_ss2.
   dim it. Video 19-13-24 (earlier in a fade) was clean once CG3 fired (made ~= frame before).
 - CG4: the gate's decision (mode 1) runs after the composite (gate_apply at synth_pass's end) and replaces with fg.frames[prev]
   (the presented frame before). CUT1/MN3 now force the same replacement (gate_force). No shader change (fg_gate.comp as CG3).
-- FD6: RX_VK_FG_DUMP_PAD=1 (with RX_VK_FG_DUMP=1): L1+R1+R3 dumps the next 8 made frames. For the ocarina buttons (night,
+- FD6: RX_VK_FG_DUMP_PAD=1 (with RX_VK_FG_DUMP=1): L1+R1+R3 dumps the next 8 made frames. For the flute buttons (night,
   HUDTRACK=0 did not help: not HB1).
 - Backup before_cg4.
 
 ## §36 33.log dumps (10 + sesh2 6): FS6c, MU2, CG5
-- Offline per dump (unexplained %, quarter luma changes, made==prev): the gate repeated frames in PLAY: Link fighting (r1, r4:
-  quarters +6/+10/+55/+11 -> CG3 false fade; moved 4-6 %, unexplained 57-60 % -> CG2), Stalchildren (r3: no scene motion,
+- Offline per dump (unexplained %, quarter luma changes, made==prev): the gate repeated frames in PLAY: the hero fighting (r1, r4:
+  quarters +6/+10/+55/+11 -> CG3 false fade; moved 4-6 %, unexplained 57-60 % -> CG2), skeletons (r3: no scene motion,
   synth2, 61 %). Transitions r5 gated (CG2), water r7 gated (uniform -24..-27 %: CG3). Menu s3 generated between 60 fps frames.
-- FS6c (fg_hud_composite.comp): FS6's unknown-layer fade branches off (-DFG_FS6_FADES restores): the night ocarina's cream
+- FS6c (fg_hud_composite.comp): FS6's unknown-layer fade branches off (-DFG_FS6_FADES restores): the night flute's cream
   buttons fit its whitening over dark grass (sesh2 0/1: buttons are HUD, not in scene_cur).
 - MU2 (vk_framegen.cpp PT1): cap 60 (hos_vi_fps_now) with the menu up -> pass-through at once.
 - CG5: fade needs max quarter change <= 3x the min (fg_gate.comp); outside menus >= 15 % of the picture moved before CG2 gates
   (RX_VK_FG_GATE_LEAST 0.15; menus RX_VK_FG_GATE_MENU_LEAST 0.03). Offline: r1/r3/r4 no longer gated; r5, s2, the 28.log menu
   dumps, the 31/32 fade videos still gated.
-- sesh2 (after the user set FOV 23): scene motion mostly absent (log: 38-180 of 600) -> synth2 in play, Link ghosting there.
+- sesh2 (after the user set FOV 23): scene motion mostly absent (log: 38-180 of 600) -> synth2 in play, the hero ghosting there.
 - Backups before_mu2 (FS6c, MU2), before_cg5.
 
 ## §37 FV1 measuring mode (RX_VK_FG_VALIDATE=1, with HOS_FPS_MAX=60)
@@ -645,9 +645,9 @@ Backup before_ss2.
 - Classes (A/B1/B2): local 129/38/96, regional 31/11/30, global 2/1/5, diffuse-small 33/22/76, repeat-like (gated or menus)
   18/61/21, worse-than-repeat 3/21/13, cuts 1/4/1, fades 0/8/0. Windows: A moving over-24 1.3-1.9 % vs repeat 4-6 %;
   B 0.5-1.0 % vs 1.3-10 %. 441 of A's bad frames were let go (writer behind).
-- Dominant failure (most "local"): moving characters shredded, Link running, Market NPC faces/arms close up (B2 87/91/
-  174-176/144), Stalchildren: the made pixel's motion picked per pixel between the scene's and the search's, fragments of
-  each, plus background through the body. Second: effects (Deku seed sparks, sword beam, rupee spin, magic smoke) - their
+- Dominant failure (most "local"): moving characters shredded, the hero running, Market NPC faces/arms close up (B2 87/91/
+  174-176/144), skeletons: the made pixel's motion picked per pixel between the scene's and the search's, fragments of
+  each, plus background through the body. Second: effects (seed sparks, sword beam, coin spin, magic smoke) - their
   shapes change: expected. Third: soft pans (diffuse-small). HUD prompts ("Talk") smear while sliding in (B2, HUDTRACK=0).
   Options list torn (B1 43/129: CG6 covers). Menus otherwise gated cleanly; title Load list fine.
 - Actor motion is present (~65 skinned draws a frame in 36/37), so shredding is the synth's per-pixel choice + disocclusion.
@@ -659,7 +659,7 @@ Backup before_ss2.
   stays the candidate for menus/prompts.
 
 ## §41 lab1/lab2 (38.log): the freeze, FVG1, LAB1b
-- 38.log: 45 s at 1.2 fps then 0.1 fps in Kakariko: the Presentation thread's submits took 358 ms a present; free memory 482-
+- 38.log: 45 s at 1.2 fps then 0.1 fps in the village: the Presentation thread's submits took 358 ms a present; free memory 482-
   645 MB ("memory short"), the memory guard writing out (cold store 128 MiB, zero reclaim 1.3 s). The measuring mode's and the
   lab dumps' host buffers (~80 MB dump, 59 MB bad-frame ring, 33 MB worst, 6 full images) pushed the game under its reserve:
   my break of the rule "no memory raise without a guard first".
@@ -694,15 +694,15 @@ Backup before_ss2.
 - Fade to black while panning: quarters -14..-61 %/frame, ratio 4.4-6.4 -> CG3 missed it, torn blobs. CG3b (fg_gate.comp):
   darkening allows ratio 8, brightening keeps 3. Backup before_cg3b. Needs build_fg_shaders.sh.
 - Mush after warps: 5,000 ASTC textures made at 32 texels (memory-short mode), min free 488 MB, late-game areas.
-- Menu scroll garble: MU1 fired (pause menus at 60) but the options screen is likely not one of oot_menu.c's four tracked
+- Menu scroll garble: MU1 fired (pause menus at 60) but the options screen is likely not one of game_menu.c's four tracked
   screens: needs HOS_MENU_TRACE=1 to get its vtable.
-- Link over sand: character disocclusion, the residual class (lab: no tuning fixes it).
+- The hero over sand: character disocclusion, the residual class (lab: no tuning fixes it).
 
-## §45 MT1 (host/oot_menu.c): HOS_MENU_SCREENS=1 logs every menu screen kind (vtable offset) the game updates, new ones and a
+## §45 MT1 (host/game_menu.c): HOS_MENU_SCREENS=1 logs every menu screen kind (vtable offset) the game updates, new ones and a
 5 s summary, on every build (HOS_MENU_TRACE is the PC build's only). For the Options list and the L1 quick item menu. Backup
 before_mt1. Not compiled here.
 
-## §46 MU3 (host/oot_menu.c): 45.log MT1: gameplay screens +0x84c0ffb0, 07ec8, 0b710, 08300, 0afe0, 042e8; L1 quick menu
+## §46 MU3 (host/game_menu.c): 45.log MT1: gameplay screens +0x84c0ffb0, 07ec8, 0b710, 08300, 0afe0, 042e8; L1 quick menu
 +0x84c0d430/d098; pause menu 08aa0/0baa8 (known) + 03bb8/0f108; Options list 0e638 (MU1 'gone' while it was up). Those five
 added to menu_seen_ns only (not the sprint). HOS_MENU_MORE=0 reverts.
 
@@ -710,7 +710,7 @@ added to menu_seen_ns only (not the sprint). HOS_MENU_MORE=0 reverts.
 - 46.log: menus good; memory better with SHADOW_MAP_SIZE=50 (32-texel textures 400 vs 5000 in 43.log, min free 660 MB);
   pacing 91.3 % even, 1.8 % gaps >25 ms (27.log: 94.5 / 0.8) in heavier late-game areas.
 - MU4 (vk_framegen.cpp PT1): cap 30 -> pass-through off at once (leaving the L1 menu showed raw 30 for a moment).
-- OCB1 (host/oot_ocb_hold.c): port of upstream #2900, opt-in HOS_OCB_PRELOAD=0: the preload manager's automatic choice is none
+- OCB1 (host/game_ocb_hold.c): port of upstream #2900, opt-in HOS_OCB_PRELOAD=0: the preload manager's automatic choice is none
   (bit 31): the lifted update's none path (L_832b9e0c) lets go of the asked unit (f_832ba400). Backup before_ocb1.
 - Upstream review: #2921 HOS_CODE_HUGE: Linux-only, WIP, no gain, +255 MB anon: skip. #2789 eviction write-back async:
   measured neutral, up to 512 MB staging: skip. #2860 async ASTC chunk submits: halves warp stalls on AMD; medium port (+507),
@@ -736,7 +736,7 @@ added to menu_seen_ns only (not the sprint). HOS_MENU_MORE=0 reverts.
   Backup before_ph1.
 - #2897 (Windows fullscreen caption style, AMD Windows clock halving): host/display.c Windows only: not applicable.
 
-## §49 (2026-12-01) 47.log: transitions, L1 exit, Link — FL1, FC1, SF1, MN4, PC1 (details: FG-RESEARCH-2026-12-01.md)
+## §49 (2026-12-01) 47.log: transitions, L1 exit, the hero — FL1, FC1, SF1, MN4, PC1 (details: FG-RESEARCH-2026-12-01.md)
 - FL1 (fg_fade_fit.comp new, fg_hud_composite.comp): one model per pair, presented = T*scene + W (linear, LS twice); inside a
   fade every pixel the model explains = mix(Tp,Tc,t)*made + mix(Wp,Wc,t). Fixes the patchwork (no-HUD/known/unknown pixels)
   and the "new frame as presented" 30 in layer fades. Synthetic layer fades on lab1/10: 16-54 % -> 0.75-2.3 %.
@@ -757,24 +757,24 @@ added to menu_seen_ns only (not the sprint). HOS_MENU_MORE=0 reverts.
 - 47.log vs 46.log after DS1/OCB1/PH1: GPU 14.1 -> 11.3 ms/frame, game frames > 40 ms 4.3 -> 2.5 %; pool hold inactive (pool
   given back under VRAM pressure).
 
-## §50 (2026-12-01) LF1: HeyListen triage #1, Longshot's lift speed-ups (OOT_LIFT_FAST); BC1: triage #2 (HOS_BG_CAP)
-- LF1, lift time, OFF unless OOT_LIFT_FAST=1 (nx2/lift_fast.py sets each pass's switch to its off value unless set):
-  - #1576 nx2/guest_locals.py (A64_LOCAL_REGS 6, A64_LOCAL_FLAGS) + nx2/ran_funcs.txt (77,725 functions) + nx2/fastvec.py
-    (A64_NO_VBYTES/VMOVES/VFPX_ELEM); #1782 nx2/vecfp.py (A64_VECFP); #1880 fastfp.py from Longshot 66dc0a51
-    (A64_FASTFP_STORES/VMOVES); #1905 nx2/fpxkeep.py (A64_FPXKEEP); #1871 + 9e10f6f7 nx2/cmpflags.py (A64_SUB_V); the #2009
+## §50 (2026-12-01) LF1: HeyListen triage #1, Longshot's lift speed-ups (GAME_LIFT_FAST); BC1: triage #2 (HOS_BG_CAP)
+- LF1, lift time, OFF unless GAME_LIFT_FAST=1 (recomp/lift_fast.py sets each pass's switch to its off value unless set):
+  - #1576 recomp/guest_locals.py (A64_LOCAL_REGS 6, A64_LOCAL_FLAGS) + recomp/ran_funcs.txt (77,725 functions) + recomp/fastvec.py
+    (A64_NO_VBYTES/VMOVES/VFPX_ELEM); #1782 recomp/vecfp.py (A64_VECFP); #1880 fastfp.py from Longshot 66dc0a51
+    (A64_FASTFP_STORES/VMOVES); #1905 recomp/fpxkeep.py (A64_FPXKEEP); #1871 + 9e10f6f7 recomp/cmpflags.py (A64_SUB_V); the #2009
     guest_locals fix. Files at Longshot 9e10f6f7 (their last pre-Rust state).
-  - Ours: guest_locals keeps every spliced function in the context (our oot_wide has no VectorOnly; also with A64_LOCAL_VREGS);
-    check_patched also stops the lift for a function with locals that calls one of the 56 host names only oot_patches inserts
+  - Ours: guest_locals keeps every spliced function in the context (our game_wide has no VectorOnly; also with A64_LOCAL_VREGS);
+    check_patched also stops the lift for a function with locals that calls one of the 56 host names only game_patches inserts
     (most of our patches carry no mark). fastfp's copy asks the relink kit's local_regs_here (A64_LOCAL_REGS_HOT) as the kit's
     method does; KIT_TREE moved to our kit's 9e8b8a65 (test_fastfp_override: the copy is the kit's method + 31 tagged lines).
-    oot_patches.py: touches() + mentioned_addresses() (125 addresses). lift.py: Longshot's install order; keep_* after
+    game_patches.py: touches() + mentioned_addresses() (125 addresses). lift.py: Longshot's install order; keep_* after
     L.discover; check_patched after edit_c. fastvec installed only when one of its parts is on.
-  - build.sh: lift key holds the new nx2 files and every OOT_LIFT_FAST/A64_* variable (a switch change relifts); with
-    OOT_LIFT_FAST on, nx2/lift_guard.py compares game-lift.log's "oot_patches:" lines with nx2/lift_guard.txt (made from the
+  - build.sh: lift key holds the new recomp files and every GAME_LIFT_FAST/A64_* variable (a switch change relifts); with
+    GAME_LIFT_FAST on, recomp/lift_guard.py compares game-lift.log's "game_patches:" lines with recomp/lift_guard.txt (made from the
     2026-11-27 lift: 37 patches) and stops the build if one is missing or a WARNING appears.
-  - Checked on the VM: with OOT_LIFT_FAST=0 the translator's text for 465,687 game words and a64_fpx.h are identical to the
+  - Checked on the VM: with GAME_LIFT_FAST=0 the translator's text for 465,687 game words and a64_fpx.h are identical to the
     pre-LF1 lift (only fastfp's region text: "} }" indented, two helpers always_inline). Patched functions in the current
-    gen: 63; 61 held by an address in oot_patches.py, the other 2 found by touches() on the reverted text, or spliced.
+    gen: 63; 61 held by an address in game_patches.py, the other 2 found by touches() on the reverted text, or spliced.
     Longshot's game-free tests on our kit: vbytes, vfpx_elem, cmpflags (68.9M checks), fpxkeep (6.6M+), fastfp_regions,
     fastfp_override, function_ends, packed_flags_locals pass; entry_below_locals/locals_ran_only pass but for a source-text check
     of Longshot's discover.discover. test_vecfp: exact with A64_NATIVE_FP=0; with our relink native hot helpers its hot copy
@@ -792,67 +792,67 @@ added to menu_seen_ns only (not the sprint). HOS_MENU_MORE=0 reverts.
   background holder (vc_kick 3). auto: Windows only (PS5: no count, no limit). Compile check rc 0.
 - #3 READBACK_STRICT: not needed; LF1 changes only how guest code is translated (bit-identical by the tests above) and BC1
   is off unless set.
-- Backups: _port1125b/before_lift3 (lift.py, fastfp.py, oot_patches.py, build.sh, hos_thread.c, this file, the baseline
+- Backups: _port1125b/before_lift3 (lift.py, fastfp.py, game_patches.py, build.sh, hos_thread.c, this file, the baseline
   game-lift.log).
 
 ## §51 (2026-12-01) 48.log/49.log + 2 videos: LF1 measured, SF2, FC1 switch, MQ1
 - LF1 PGO (_port1125b/lf1/pgo_check.py, clang's per-function PGO hash from -fprofile-instr-generate IR vs vk.profdata): of the
   680 hot functions 47 still match, 633 changed (counters e.g. 1047 -> 518: fastvec's lane loops gone); by profile weight 2.0 %
-  match, the 30 hottest none. So the OOT_LIFT_FAST build ran its hot code without PGO.
+  match, the 30 hottest none. So the GAME_LIFT_FAST build ran its hot code without PGO.
 - 48 vs 47 (30 cap): GPU 18.6 -> 19.2 ms median, replay submit 15.1 -> 15.7, CPU 291 -> 280 % at 30, MainThread busy 18 % both;
   game presents > 40 ms 2.5 -> 4.45 % (48 holds more transitions and menus). 49 (unlocked): 38.8 fps median, 373 % CPU, near 35-39.log's
   37.7-40.9. No gain visible: the replay thread, not the game's code, sets the frame; and PGO is lost. User's rule: LF1 left off.
-- Video 1 (Hyrule Castle Town title): the letters' break-up is the game's own reveal (a dissolve). Text mask in each made frame
+- Video 1 (the town title): the letters' break-up is the game's own reveal (a dissolve). Text mask in each made frame
   equals the next real frame's (0.03 % of pixels differ), the real frames have the same holes: frame generation holds the HUD at
   the game's 30, as all HUD. Not changed.
-- Video 2 (Kakariko stairs, fade out): torn ground blocks dragged with Link's shadow, legs ghosted. SF2: SF1 (fg_scatter) off by
-  default, RX_VK_FG_SCATTER=1 opt-in: its dilated motion (3x3 render texels = 4-6 output px) carries Link's motion onto the
+- Video 2 (the village stairs, fade out): torn ground blocks dragged with the hero's shadow, legs ghosted. SF2: SF1 (fg_scatter) off by
+  default, RX_VK_FG_SCATTER=1 opt-in: its dilated motion (3x3 render texels = 4-6 output px) carries the hero's motion onto the
   ground beside him and its occlusion test forces the scene's motion where the pair disagrees. RX_VK_FG_FADECOMP=0 (new): FC1
   alone off, FL1 kept, for an A/B of the fades' wobble.
-- MQ1 host/oot_menu.c: the L1 quick menus (+0x84c0d430, +0x84c0d098: MU3 put them under HOS_MENU_60) draw the world: at the 60
+- MQ1 host/game_menu.c: the L1 quick menus (+0x84c0d430, +0x84c0d098: MU3 put them under HOS_MENU_60) draw the world: at the 60
   cap their frames pass through at 40-50 with no FG, and the flag's 250 ms tail made the first quarter second of play the same
   (48.log: 26 menu-gone switches). Their tail is HOS_MENU_QUICK_MS (default 100, 20-1000; 250 as before); pause pages keep 250.
-- Compile check vk_framegen.cpp, oot_menu.c rc 0. Backups _port1125b/before_sf2. No shader changed.
+- Compile check vk_framegen.cpp, game_menu.c rc 0. Backups _port1125b/before_sf2. No shader changed.
 - (14:30) Correction, video 1: the user's screenshot is frame 136 (white-text share 0.224 -> 0.203 -> 0.224 over 135-137):
   rectangular pieces of the finished title cut out, a "T" and the E's corner drawn a word away. HB1 (fg_hud_track) judged the
   title piece moving. HB2: a piece's misfit (staying and at each move) counts its solid HUD pixels only (24/255 over the
   scene), not its see-through plate/glow over the moving scene. fg_hud_track.comp only; backup _port1125b/before_hb2. Not
   compiled (no glslang on the VM): build_fg_shaders.sh, then the title.
 - Video 2 made frames (137, 145: 2.0/1.5 % of pixels outside both neighbours' range vs 0.6 % in real frames): the misfits sit on
-  the steps' noses and Link's outline: depth edges, where SF1's dilated field gives a riser its nose's motion. SF2 (off) covers
-  it. Link's shadow is boxy in the real frames too (RX_VK_SHADOW_MAP_SIZE=50).
+  the steps' noses and the hero's outline: depth edges, where SF1's dilated field gives a riser its nose's motion. SF2 (off) covers
+  it. The hero's shadow is boxy in the real frames too (RX_VK_SHADOW_MAP_SIZE=50).
 - (14:45) HB2 checked offline: _port1125b/hb2/hbrep.py, a numpy replica of fg_hud_track's pieces and moves, matches the dumps'
-  hb_tab (lab5/004: the "Grave-Diggin' Tour!" bubble at (70, 13); lab3/004: the ocarina prompts at (-7, 0)); with HB2 both still
+  hb_tab (lab5/004: the "Grave-Diggin' Tour!" bubble at (70, 13); lab3/004: the flute prompts at (-7, 0)); with HB2 both still
   move (misfit at the move 0.011, 0.063). The area titles in the lab dumps (lab4/000, lab5/000, lab7/000, lab8/000, lab9/000):
   the title piece's misfit staying, old 0.009-0.024 (the search starts at 0.03), HB2 0.000-0.002; lab5/000's hearts 0.061
-  (searched) -> 0.004. lab4/003 (Castle Town mid-dissolve): its letters are separate pieces, best move (0, 0) both ways.
+  (searched) -> 0.004. lab4/003 (the town mid-dissolve): its letters are separate pieces, best move (0, 0) both ways.
 
-## §52 (2026-12-01) lab10 (the user's Link dump, FV mode): FB1, scatter depth dilated
-- lab10: 7 full dumps + 55 bad-frame mosaics. Link/Navi masks by depth against the box's sides (lab/l10mask.py). The console's
-  made frames (SF1 on in that run) on Link 7-41 % of pixels off by > 24/255 (repeat: 14-59 %).
-- Per-pixel oracle (dumps 1-4): Link 2-11 % reachable; the new frame's sample along the field's motion alone beat the blend
-  on Link in every dump (22-33 vs 27-41 %): the scene's motion is the new frame's, so its side lands on the right surface;
+## §52 (2026-12-01) lab10 (the user's hero dump, FV mode): FB1, scatter depth dilated
+- lab10: 7 full dumps + 55 bad-frame mosaics. The hero/guide masks by depth against the box's sides (lab/l10mask.py). The console's
+  made frames (SF1 on in that run) on the hero 7-41 % of pixels off by > 24/255 (repeat: 14-59 %).
+- Per-pixel oracle (dumps 1-4): the hero 2-11 % reachable; the new frame's sample along the field's motion alone beat the blend
+  on the hero in every dump (22-33 vs 27-41 %): the scene's motion is the new frame's, so its side lands on the right surface;
   the frame before's side lands on whatever was there (a limb before it turned, the shield before it swung: the see-through
   second shield). Game-guided refinement of the vector (+-4/8 px, 7x7 patches): no gain (not a vector error).
 - FB1 (fg_synth3.comp, with SF1's fields): a field hit whose pair disagrees (eg > trust) takes the new frame's sample alone.
-  Offline sums (dumps 1-4): Link 112.4 -> 89.7, Navi 133.5 -> 109.8, ground 4.04 -> 2.80, all moving 7.73 -> 5.96;
-  dumps 0/5/6: all moving 30.3 -> 22.4 (dump 0's Link 7.2 -> 8.7). 15 older lab dumps: 59.4 -> 47.0, one worse: d4/000 the
-  Lens of Truth's eye opening 7.5 -> 16.7 (the user: the eye is fine as it is; Link first). The ring around Link unchanged (~55):
+  Offline sums (dumps 1-4): the hero 112.4 -> 89.7, the guide 133.5 -> 109.8, ground 4.04 -> 2.80, all moving 7.73 -> 5.96;
+  dumps 0/5/6: all moving 30.3 -> 22.4 (dump 0's hero 7.2 -> 8.7). 15 older lab dumps: 59.4 -> 47.0, one worse: d4/000 the
+  magic lens's eye opening 7.5 -> 16.7 (the user: the eye is fine as it is; the hero first). The ring around the hero unchanged (~55):
   its pairs agree on the wrong surface (both samples on the shield), left for later.
-- fg_scatter.comp: z of the texel whose motion the point takes (dilated depth with dilated motion, as FSR 3.1): Navi 109.8 -> 105.1.
+- fg_scatter.comp: z of the texel whose motion the point takes (dilated depth with dilated motion, as FSR 3.1): the guide 109.8 -> 105.1.
 - Switches: SF1 stays opt-in (RX_VK_FG_SCATTER=1); FB1 on with it, RX_VK_FG_FIELDB=0 the fields alone. pc.sf 2 = SF1+FB1.
 - Compile check vk_framegen.cpp rc 0; shaders not compiled here. Backups _port1125b/before_fb1.
 
 ## §53 (2026-12-01, evening) SF1+FB1 on the console: regression; MH0; handover
-- Video 2026-12-01_17-25-44 + 8 screenshots with RX_VK_FG_SCATTER=1 (FB1 on): Link shredded/see-through in every scene, a smeared
+- Video 2026-12-01_17-25-44 + 8 screenshots with RX_VK_FG_SCATTER=1 (FB1 on): the hero shredded/see-through in every scene, a smeared
   halo around him, grass torn in a checkerboard (field holes). Removing RX_VK_FG_SCATTER=1 restored the earlier state. The
-  over-24 metric had rated SF1/FB1 better; side-by-side crops show all variants ghost Link. SF1 stays opt-in: never on.
+  over-24 metric had rated SF1/FB1 better; side-by-side crops show all variants ghost hero. SF1 stays opt-in: never on.
 - MH0 (vk_framegen.cpp neural_ready): MihawkGen off unless RX_VK_MIHAWKGEN=1 (was on unless =0). The user: never use it.
   Backup before_mh0. Compile check rc 0 (the MihawkGen block is under HOOKSHOT_MIHAWKGEN).
 - Handover: HANDOVER-FG-2026-12-01.md (FG state, rules, tools, open problem, next steps). Lab scripts in _port1125b/fb1.
 
 ## §54 RB8 — FG base back to lsfg8's synth rules, later fixes kept (2026-12-01 night)
-User: return the generator to the lsfg8 build (11-28 14:36 local; no ghosting of Link or still objects) with the fixes since
+User: return the generator to the lsfg8 build (11-28 14:36 local; no ghosting of the hero or still objects) with the fixes since
 (transition fragments/30 fps, L1/R1 exit, title-text scramble, stairs). Finding: since lsfg8 the motion inputs are unchanged
 (fg_pflow 11-28 01:26, dlss_actor/fsr3_prep 11-24, CHAINMV=1 was already on at lsfg8, vk_temporal/fsr3_inputs only DS1 layouts);
 the generator's per-pixel rules in fg_synth3.comp are what changed. lsfg8's synth = _port1125b/before_zp3 (SM1 came right after).
@@ -866,23 +866,23 @@ the generator's per-pixel rules in fg_synth3.comp are what changed. lsfg8's synt
 - Compile check vk_framegen.cpp rc 0. Shader not compiled here: run _tools/build_fg_shaders.sh in WSL. Not run on the console.
 Backup _port1125b/before_rb8 (fg_synth3.comp, its spv.h, vk_framegen.cpp, this file and the night handover).
 
-## §55 Link ghosting: the cause was RX_VK_FG_LOWLAT=1 (user, 2026-12-01 23:51)
-User test: with RX_VK_FG_LOWLAT removed (LL1 off; it is off unless set) and RX_VK_MIHAWKGEN=0, Link is good on the RB8 build.
-So LL1 (the pacing line pulled toward each set's GPU-done time) caused the Link/Navi ghosting that 12-01's synth work chased.
-Keep RX_VK_FG_LOWLAT out of the env. Link fixes to re-test individually with LL1 off: RX_VK_FG_BASE=0, RX_VK_FG_ACTOR=1,
+## §55 the hero ghosting: the cause was RX_VK_FG_LOWLAT=1 (user, 2026-12-01 23:51)
+User test: with RX_VK_FG_LOWLAT removed (LL1 off; it is off unless set) and RX_VK_MIHAWKGEN=0, the hero is good on the RB8 build.
+So LL1 (the pacing line pulled toward each set's GPU-done time) caused the hero/guide ghosting that 12-01's synth work chased.
+Keep RX_VK_FG_LOWLAT out of the env. The hero fixes to re-test individually with LL1 off: RX_VK_FG_BASE=0, RX_VK_FG_ACTOR=1,
 RX_VK_FG_GAMEMV_DILATE=1, RX_VK_FG_SHARP=1 (never RX_VK_FG_SCATTER). Note: RX_VK_MIHAWKGEN=1 turns MihawkGen on: never set it.
 
 ## §56 DK1 (2026-12-02 00:40): night/dark-background ghosting
-User: LOWLAT off fixed Link by day, not at night: the darker the background the worse. Cause (reasoned, not measured): every synth test is an absolute 0..1 difference; in the dark a moving figure differs from what it covers by <0.03 (counted not moved: plain blend, two copies) and wrong pairs agree. DK1 (fg_synth3 dk(), opt-in RX_VK_FG_DARK=1 = floor 0.0625, or a floor 0.01-0.25): moved test and both pairs misfits scaled by 0.25/brightest channel (1x at >=0.25, up to 4x). Push 56->60. If the gate holds frames at night, RX_VK_FG_GATE=0 to tell. Backup before_dk1. Compile check rc 0; shader needs build_fg_shaders.sh.
+User: LOWLAT off fixed the hero by day, not at night: the darker the background the worse. Cause (reasoned, not measured): every synth test is an absolute 0..1 difference; in the dark a moving figure differs from what it covers by <0.03 (counted not moved: plain blend, two copies) and wrong pairs agree. DK1 (fg_synth3 dk(), opt-in RX_VK_FG_DARK=1 = floor 0.0625, or a floor 0.01-0.25): moved test and both pairs misfits scaled by 0.25/brightest channel (1x at >=0.25, up to 4x). Push 56->60. If the gate holds frames at night, RX_VK_FG_GATE=0 to tell. Backup before_dk1. Compile check rc 0; shader needs build_fg_shaders.sh.
 
 ## §57 Phase 1 universal CPU/GPU optimizations (2026-12-02): OCM1, FB2, BDA1, BI1, RC1
-Details and multi-mode roadmap in `PHASE1-PERF-AND-ROADMAP-2026-12-02.md`. Backup `_port1125b/before_p1` (oot_menu.c, vk_draw.cpp, vk_memory.cpp, vk_recorder.h, vk_replay.cpp, vk_temporal.cpp). Shader stamp untouched (`2ad58d0865030a27`); no shader rebuild needed. Zero VRAM or `.bss` increase.
-- **OCM1** (`host/oot_menu.c`, `gpu/vk/vk_replay.cpp`): menu-safe occlusion guard (`RX_VK_OCC_MENU_GUARD=1` default, `=0` off; `RX_VK_OCC_MENU_HOLD_MS=1500`). Tracks core gameplay HUD screens (`+0x84c0b710`, `+0x84c08300`, `+0x84c0afe0` via `hos_oot_hud_gone()`); when any menu/quick-switch/ocarina/song-menu/overlay is open or world drawing stops (+1.5 s exit grace), `occ_collect()` never writes `0` into occlusion query slots (world stays visible, no 2-3 s reload on menu exit). Ready to test `RX_VK_OCC_QUERIES=1` with `RX_VK_OCC_FALLBACK=0`.
+Details and multi-mode roadmap in `PHASE1-PERF-AND-ROADMAP-2026-12-02.md`. Backup `_port1125b/before_p1` (game_menu.c, vk_draw.cpp, vk_memory.cpp, vk_recorder.h, vk_replay.cpp, vk_temporal.cpp). Shader stamp untouched (`2ad58d0865030a27`); no shader rebuild needed. Zero VRAM or `.bss` increase.
+- **OCM1** (`host/game_menu.c`, `gpu/vk/vk_replay.cpp`): menu-safe occlusion guard (`RX_VK_OCC_MENU_GUARD=1` default, `=0` off; `RX_VK_OCC_MENU_HOLD_MS=1500`). Tracks core gameplay HUD screens (`+0x84c0b710`, `+0x84c08300`, `+0x84c0afe0` via `hos_game_hud_gone()`); when any menu/quick-switch/flute/song-menu/overlay is open or world drawing stops (+1.5 s exit grace), `occ_collect()` never writes `0` into occlusion query slots (world stays visible, no 2-3 s reload on menu exit). Ready to test `RX_VK_OCC_QUERIES=1` with `RX_VK_OCC_FALLBACK=0`.
 - **FB2** (`gpu/vk/vk_draw.cpp`): `fallback_record()` / `draw()` (`RX_VK_FB_OPT=1` default, `=0` reverts): single `vkCmdUpdateBuffer` for the 32-byte header (was 4 `vkCmdFillBuffer`), targeted `VkMemoryBarrier2` barriers (was 4-5 `full_barrier` flushing CB/DB caches), cached BDA for indirect input, and no redundant compute/graphics `bind_descriptors` on `fallback_sub > 0`.
 - **BDA1** (`gpu/vk/vk_memory.cpp`, `gpu/vk/vk_temporal.cpp`, `gpu/vk/vk_draw.cpp`): `Pool::mirror_address` cached; `gpu_buffer_bind()` populates `BufferRef::address`, eliminating ~150-300 `vkGetBufferDeviceAddress` calls/frame in `actor_motion()` and `fallback_record()`.
 - **BI1** (`gpu/vk/vk_replay.cpp`): `RX_VK_BATCH_IDLE_MIN=<n>` (default 1: unchanged) minimum held CBs before `batch_gpu_idle()` flushes (targets ~7 flushes/frame and 3.7-5.0 ms `QSub` unlocked).
 - **RC1** (`gpu/vk/vk_recorder.h`): honor `RX_VK_RECORDER_SPIN_US` in `parts` mode (was hardcoded `kPartsSpin = 10 us`, causing ~886 sleeps/s).
-- PS5 clang compile check (`check.py`): all 5 files (`oot_menu.c`, `vk_draw.cpp`, `vk_memory.cpp`, `vk_replay.cpp`, `vk_temporal.cpp`) **rc 0**. Not yet run on console.
+- PS5 clang compile check (`check.py`): all 5 files (`game_menu.c`, `vk_draw.cpp`, `vk_memory.cpp`, `vk_replay.cpp`, `vk_temporal.cpp`) **rc 0**. Not yet run on console.
 
 
 ---
@@ -905,8 +905,8 @@ Details and multi-mode roadmap in `PHASE1-PERF-AND-ROADMAP-2026-12-02.md`. Backu
 Details: `PHASE1-PERF-AND-ROADMAP-2026-12-02.md` §37. 106.log: Start menu → System → Load: the list's screens are no known kind, so the
 menu flag fell and its < 250-draw presents read as a load's dark run: ZP4 let go of 1115 textures (800 MB), ZP2 "load ended", PR1 area
 33 (238 pipelines); closing re-made ~835 ASTC textures under the upload budget: black/bare world for ~6 game frames. MC1
-(host/oot_menu.c): screens that start while the pause menu is up and the HUD is gone are its pages until the HUD returns
-(never +0x84c0ffb0/07b30/07ec8/042e8); `hos_oot_menu_pages()` used by vk_texture.cpp (ageing, ZP, ZONE_FULL_LOAD), vk_memory.cpp
+(host/game_menu.c): screens that start while the pause menu is up and the HUD is gone are its pages until the HUD returns
+(never +0x84c0ffb0/07b30/07ec8/042e8); `hos_game_menu_pages()` used by vk_texture.cpp (ageing, ZP, ZONE_FULL_LOAD), vk_memory.cpp
 (IMPORT_EVICT_FIX), vk_draw.cpp PR1 (`RX_VK_PIPE_AREAS_MENU=1`: as before). `HOS_MENU_CHAIN=0` reverts. LL1D: RX_VK_FG_LOWLAT default
 on (=0 off): timing-only, cannot change a made frame's pixels; corrects §55/§56. check.py rc 0 (5 files), stamp 2ad58d0865030a27.
 Backups _port1125b/before_mc1, before_ll1d.

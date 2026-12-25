@@ -45,7 +45,7 @@ inline bool old_ini_choice(const char* line, int* value) {
 /// (longshot, https://github.com/NotRexed/Hookshot/issues/996) The GPUs whose task + mesh draws take the compute fallback by
 /// default; vk_main.cpp asks only on Windows, where AMD's driver timed out on the native task + mesh path of RDNA 2. Navi 22
 /// first (an RX 6700 XT), then Navi 21: on an RX 6800 XT (driver 0x800161) the native path lost the device within minutes at
-/// Hyrule Castle's entrance, while the fallback played 25 minutes there with none. Navi 23: an RX 6600 (driver 0x800161)
+/// the castle's entrance, while the fallback played 25 minutes there with none. Navi 23: an RX 6600 (driver 0x800161)
 /// lost the device on the session's first task + mesh draws (reported in Mako by sharkiix, no log published); another RX 6600
 /// on the same driver played 15-20 minutes on the native path and lost the device only at the driver's VRAM limit
 /// (https://git.magicbean.dev/MagicBeanDev/Longshot/issues/130); the fallback costs VRAM of its own (fallback_buffers_of,

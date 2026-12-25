@@ -173,7 +173,7 @@ struct LogFacts {
 void take_facts(const std::string& line, LogFacts& f) {
     size_t at;
     if (f.version.empty() && (at = line.find("] longshot ")) != std::string::npos) f.version = trimmed(line.substr(at + 11));
-    if ((at = line.find("] map: ")) != std::string::npos) f.map = trimmed(line.substr(at + 7));   // (host/hos_main.c, on Link's update)
+    if ((at = line.find("] map: ")) != std::string::npos) f.map = trimmed(line.substr(at + 7));   // (host/hos_main.c, on the hero's update)
     if (f.trouble.empty() && (line.find("FATAL:") != std::string::npos || line.find("CRASH:") != std::string::npos ||
                               line.find("device lost") != std::string::npos))
         f.trouble = trimmed(line).substr(0, 300);

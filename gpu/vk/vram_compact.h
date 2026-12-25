@@ -4,7 +4,7 @@
 // The driver counts VMA's blocks whole. An evicted texture's memory stays inside its 128 MB block, so the count keeps what the
 // cache gave up: at DLAA 2560 x 1440 on a 12 GB card the count sat at 10.0 of the 10.9 GB the driver allows with 1.4-1.7 GB of it
 // free inside the blocks. There the GPU's frame went from ~10 ms to 13-20 ms (the driver itself short, and the write-back
-// shadows given back at 95%): 34-49 frames over 33 ms in a five-minute walk across Hyrule Field, a 1% low of 26-29 fps.
+// shadows given back at 95%): 34-49 frames over 33 ms in a five-minute walk across the open field, a 1% low of 26-29 fps.
 // Compacted, the textures' free space goes back to the driver, and the budget can hold the count below that.
 #pragma once
 
@@ -38,13 +38,13 @@ inline uint64_t run_from(uint64_t min_free, bool is_pressed) { return is_pressed
 /// other. They were the images' pool's, where the textures went when #2438 was measured; compacted, the textures have a pool of
 /// their own, and the images' pool is left DLSS's, the frame interpolation's and the scratch images. There the blocks stayed
 /// empty: the driver counted them (1152 MB on an 8 GB card), no texture could take them, so reclaimable() rightly left them in
-/// the count and the hold cut the texture budget by as much (#2690: an RTX 3070 in Castle Town Market, 31-36 fps against 54-56
+/// the count and the hold cut the texture budget by as much (#2690: an RTX 3070 in the town Market, 31-36 fps against 54-56
 /// without them), and the textures' blocks were made in play as before. In the textures' pool the scene's textures fill them,
 /// and what they hold free is that pool's free space, which the budget takes off the count already.
 /// None on an integrated GPU: its heap is the PC's RAM, which the game needs too, and VMA keeps those blocks for the whole run.
 /// On a UHD Graphics with 16 GB (i3-1115G4) nine blocks (1152 MB) stayed while the textures' budget fell to 720 MB; the pool
 /// down to them (kept_only) kept the 97% rule waiting, and at 6.6 GB of the 6.5 the driver allowed a 1119 x 1119 depth image
-/// was not made and the device was lost (the Deku Tree's last cutscene)
+/// was not made and the device was lost (the tree dungeon's last cutscene)
 inline uint64_t blocks_at_start(uint64_t heap, uint64_t block, bool holds_textures, bool integrated) {
     return holds_textures && block && !integrated ? std::clamp<uint64_t>(heap / 100 * 15 / block, 2, 24) : 0;
 }
@@ -62,7 +62,7 @@ inline bool kept_only(uint64_t block_bytes, uint64_t kept) { return kept && bloc
 /// The driver's count, in percent of its allowance, above which the textures give up the excess. 97 on a dedicated card, whose
 /// driver pages what is past the allowance out to system memory. 90 on an integrated GPU: its heap is the PC's RAM, with nowhere
 /// to page to, so past the allowance the driver's own allocations fail. A UHD Graphics (i3-1115G4, 7.0 GB allowed) at 6.7 GB
-/// entered Hyrule Castle, its imports grew by 560 MB, and at 7.5 of 7.0 GB graphics pipelines were not made (-2) and the next
+/// entered the castle, its imports grew by 560 MB, and at 7.5 of 7.0 GB graphics pipelines were not made (-2) and the next
 /// vkCmdDispatchIndirect faulted inside igvk64.dll; 3% of the allowance is 215 MB of room, 10% is 717
 inline uint64_t count_line_pct(bool integrated) { return integrated ? 90 : 97; }
 
@@ -70,7 +70,7 @@ inline uint64_t count_line_pct(bool integrated) { return integrated ? 90 : 97; }
 /// that space and the count does not grow. Not past the allowance, where a dedicated card's driver pages (#2156), and not on an
 /// integrated GPU: what grows there near the line is the driver's own (pipelines, command memory) and the staging arenas, which
 /// no block's free space takes. The UHD Graphics above sat at 6,709 of 7,172 MB with 1,121 MB of it free in the blocks, so the
-/// squeeze waited; Hyrule Castle's load then took the count to 7.5 GB
+/// squeeze waited; the castle's load then took the count to 7.5 GB
 inline bool room_in_blocks(uint64_t used, uint64_t allowed, uint64_t block_free, bool integrated) {
     return !integrated && used <= allowed && block_free >= allowed / 8;
 }
@@ -117,7 +117,7 @@ inline uint64_t held_budget(uint64_t budget, uint64_t total, uint64_t used, uint
 /// What the hold lets go of has gone unused for this many presents (ten seconds at 60 fps). The eviction's own 60 is right for a
 /// budget that is a size: over it, something has to go. The hold's line is crossed for as long as the rest of the game's VRAM
 /// leaves the scene's textures no room under it, and then every texture out of view for a second went and came back when the
-/// camera turned: with the count held under a 7 GB allowance, a turning camera in Hyrule Field at DLAA let go of 2.3-2.6 GB of live
+/// camera turned: with the count held under a 7 GB allowance, a turning camera in the open field at DLAA let go of 2.3-2.6 GB of live
 /// textures every 600 presents and uploaded 6.8 GB in 50 seconds, against 1.4 GB with the compaction off
 inline constexpr uint64_t kHoldUnused = 600;
 
@@ -126,7 +126,7 @@ inline bool hold_keeps(uint64_t unused) { return unused < kHoldUnused; }
 
 /// The reserve: a second line, kReservePoints points of the allowance under the hold's own (80 for 85). Over it the hold lets go
 /// of textures unused for kReserveUnused presents (30 seconds at 60 fps), down to that line. With one line the cache sat at it,
-/// and whatever came in next went over: in a walk across Hyrule Field at DLAA with 768 MB of the card held by something else the
+/// and whatever came in next went over: in a walk across the open field at DLAA with 768 MB of the card held by something else the
 /// count was over 85% of the allowance for 47-68% of the time and over 87% for 7-26% (peaks of 91-93%), and in play with a
 /// recorder running the GPU's frame went from 11 to 15-23 ms for ten seconds each time it reached 87-90%. With the reserve:
 /// over 85% for 5%, over 87% for 0-1%, peaks of 87-88%, no more uploads
@@ -141,8 +141,8 @@ inline uint64_t rule_target(uint64_t total, uint64_t rule_budget) { return total
 
 /// The same, with the budget's size (size_budget) told from what the 90% rule and the driver's limit made of it (rule_budget,
 /// never more). Those two are not sizes: each is "what the textures hold less the excess over a line", as the hold's is, and is
-/// crossed again whenever anything grows. Cut to 7/8 of it, a few MB over the line took an eighth of the cache: Castle Town
-/// Market entered from Hyrule Field on an 8 GB card sat 60 MB over the 90% line and lost ~400 MB of textures unused for a
+/// crossed again whenever anything grows. Cut to 7/8 of it, a few MB over the line took an eighth of the cache: the town
+/// Market entered from the open field on an 8 GB card sat 60 MB over the 90% line and lost ~400 MB of textures unused for a
 /// second, all on screen again within the camera's turn, made again, over the line again: 2.5 <-> 2.95 GB every few seconds,
 /// 8-9 uploads a frame and 16-25 frames over 50 ms in 30 s, where the same scene loaded from a save (just under the line) had
 /// none. So for them what goes is the excess and kExcessSlack more, so that not every pass is one; the budget's size still asks
@@ -173,7 +173,7 @@ inline uint64_t hold_target(uint64_t unused, uint64_t need_unused, uint64_t rule
 /// case (dead) bring what the textures hold (total) down to evict_to. The dead ones count first: they are the youngest of the
 /// textures, and a pass that stopped at the first texture past the excess, oldest first, never reached them, so while the hold
 /// was on, live textures went in their place and the dead targets piled up (0.9 to 3.5 GB of them in 120 presents as a new
-/// stretch of Hyrule Field came in, the count over what the driver allows, frames of 60-128 ms for three seconds)
+/// stretch of the open field came in, the count over what the driver allows, frames of 60-128 ms for three seconds)
 inline bool hold_met(uint64_t total, uint64_t live, uint64_t dead, uint64_t evict_to) {
     const uint64_t going = live + dead;
     return going >= total || total - going <= evict_to;

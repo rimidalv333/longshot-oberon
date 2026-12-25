@@ -3,8 +3,8 @@
 // Imports only ever grew: a binding across an import's end makes it again, larger, over what it overlaps, and a pool the game
 // binds whole is imported whole. A pool's VRAM mirror (and its write-back shadow) is its import's whole range. So after the game
 // frees a scene's large pools and makes the next scene's smaller ones at the same addresses, the import keeps the old range,
-// bound every frame through the small live pool inside it, and its mirror holds the dead rest in VRAM for the session. Castle
-// Town Market entered from Hyrule Field on an 8 GB card (RTX 3060 Ti): the field's 213 MB pool at 0x108c711000 leaves a 224 MB
+// bound every frame through the small live pool inside it, and its mirror holds the dead rest in VRAM for the session. The town
+// Market entered from the open field on an 8 GB card (RTX 3060 Ti): the field's 213 MB pool at 0x108c711000 leaves a 224 MB
 // mirror where the Market, loaded from a save, has 48 MB, and the culling lists' pool 152 MB where it has 104: ~225 MB of
 // mirrors and ~50 MB of shadows over what the scene binds. That is the difference between the textures fitting (54 fps) and
 // being evicted and made again in a loop (45 fps, 16-25 frames over 50 ms in 30 s).

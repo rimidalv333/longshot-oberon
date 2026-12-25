@@ -1,4 +1,4 @@
-// Vulkan Memory Allocator (v3.3.0, from Eglantine's CPM cache: nx2/build.py adds its include path): images and
+// Vulkan Memory Allocator (v3.3.0, from Eglantine's CPM cache: recomp/build.py adds its include path): images and
 // device buffers are sub-allocated from large blocks (NVIDIA allows ~4096 allocations, and the imported pools
 // already take about 2400 of them). Its Vulkan functions come from vkGetInstanceProcAddr / vkGetDeviceProcAddr.
 #define VMA_IMPLEMENTATION
@@ -109,7 +109,7 @@ bool image_pool_tried = false;
 // would halve, at twice the memory objects: the driver allows ~4096, the imported pools take ~2400)
 // (PS5: 32 MB. The game's pages, the heap and these blocks share the console's one pool, and a block goes back to it only
 // once empty: as textures were made smaller for lack of memory, 536 MB stayed free inside the 128 MB blocks (10 blocks
-// 1280 MB for 744 MB of images) while the game's next page found none, leaving Hyrule Castle Town)
+// 1280 MB for 744 MB of images) while the game's next page found none, leaving the town)
 #ifdef __PROSPERO__
 constexpr unsigned kImageBlockMb = 32;
 #else
@@ -122,9 +122,9 @@ uint64_t image_block_bytes() {
     return v;
 }
 
-// (longshot) and the render targets' images in blocks of their own (texture_get's for a target: OoT's transient ones, made and let go
+// (longshot) and the render targets' images in blocks of their own (texture_get's for a target: the game's transient ones, made and let go
 // all the time). In the same blocks as the textures that stay, each one gone left a hole beside a texture that kept its block: the
-// pool's 47-54 blocks (6-6.9 GB) held 1.9-3.6 GB of images in Kokiri Forest, VRAM sat at 93-98% of what the driver allows, and an
+// pool's 47-54 blocks (6-6.9 GB) held 1.9-3.6 GB of images in the first forest, VRAM sat at 93-98% of what the driver allows, and an
 // image made there then took 30-70 ms (RTX 5070). RX_VK_TARGET_BLOCKS=0: in the textures' blocks, as before
 VmaPool target_image_pool = VK_NULL_HANDLE;
 bool target_pool_tried = false;
@@ -156,7 +156,7 @@ VmaPool target_images_pool() {
     return target_image_pool;
 }
 
-// (2026-12-13, RTSMALL1) and the small ones in blocks of their own again. OoT gives each character near the camera a shadow depth
+// (2026-12-13, RTSMALL1) and the small ones in blocks of their own again. The game gives each character near the camera a shadow depth
 // map whose side it works out anew every frame (397, 439, 479 ...): a shape the render target pool never sees twice, so about half
 // of all target images were made new and destroyed a few frames later (hitches.log: 9,573 made, 9,419 destroyed, ~49 a second).
 // Made and freed among the frame's large targets in the same 32 MB blocks, they left holes those cannot use: 31 blocks 496 MB held
@@ -195,7 +195,7 @@ bool small_target(const VkImageCreateInfo& ci) {
 }
 
 // (longshot, RX 7800 XT: part of a pool's blocks made at the start, not when the game first needs them. Each is a vkAllocateMemory of
-// 128 MB, ~170 ms on AMD's driver, on the replay thread: ~70 of them in a walk across Hyrule Field, the frame rate dropping to the low
+// 128 MB, ~170 ms on AMD's driver, on the replay thread: ~70 of them in a walk across the open field, the frame rate dropping to the low
 // 40s whenever new ground came in. In the pool the sampled textures are made in and no other, 15% of the card's memory, 2 to 24 blocks,
 // none on an integrated GPU: vram_compact::blocks_at_start. RX_VK_IMAGE_PREALLOC=<blocks>: that many, 0: none)
 static size_t blocks_at_start(bool holds_textures) {
@@ -351,7 +351,7 @@ uint64_t ps5_tex_reserve();                      // (vk_texture.cpp: what is kep
 bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& allocation, bool dedicated, bool target, bool textures) {
 #ifdef __PROSPERO__
     // (PS5, memory short: an image of about 1 MB and up gets memory of its own, which goes back to the console's pool the
-    // moment the image does. In Hyrule Field 466 MB was free inside the blocks (640 MB of them for 382 MB of images, 416 for
+    // moment the image does. In the open field 466 MB was free inside the blocks (640 MB of them for 382 MB of images, 416 for
     // 208 MB of render targets) while the game's next page found none; smaller images stay in the blocks, a memory object
     // each would be thousands)
     // (base PS5: keep this at 256 Ki texels, ~1 MiB, and only while memory is short. An experiment that gave every image of
@@ -621,7 +621,7 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free) {
     if (test_allowed && t > test_allowed) t = test_allowed;
     // (and RX_VK_TEST_ALLOWED_FILE=<file>: the same bound read from that file's number of MB, looked at again once a second, so
     // a run can shrink the allowance in play, as Windows does when another program takes VRAM: an RX 6600 went from 7378 to
-    // 5940 MB allowed in Hyrule Field (#1025). A missing file or 0 leaves the driver's)
+    // 5940 MB allowed in the open field (#1025). A missing file or 0 leaves the driver's)
     static const char* test_file = getenv("RX_VK_TEST_ALLOWED_FILE");
     if (test_file) {
         static std::atomic<uint64_t> file_allowed{0};
@@ -648,7 +648,7 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free) {
     static const bool test_follow = env_on("RX_VK_TEST_ALLOWED_FOLLOW");
     if (test_follow && (test_allowed || test_file) && t && u > t) t = u;
     // (longshot) an allowance the driver gives as the count itself is past: AMD's Windows driver, once a process is over what it
-    // allows, reports the allowance as what the process uses. An RX 6600 at 3.4 of 7.2 GB entered Hyrule Field and sat at 5940 of
+    // allows, reports the allowance as what the process uses. An RX 6600 at 3.4 of 7.2 GB entered the open field and sat at 5940 of
     // 5940 MB; another went from 5.3 of 6.5 GB to 6.6 of 6.6, the allowance rising with the count. Taken as it is, the count is
     // within it: room in the blocks kept the 97% squeeze waiting and the hold's line rose with the count, while the driver paged:
     // frames of 1.2-15.7 s (#933, #1025). vram_compact::past_allowance makes it a tenth under the count, so every rule sees the

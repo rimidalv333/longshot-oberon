@@ -3,7 +3,7 @@
 // use and when page write generations show the storage written, the GPU-owned rule (an image the GPU wrote is the
 // content), every image in GENERAL layout, deferred destruction. The GPU ASTC decode is Eden's
 // (video_core/host_shaders/astc_decoder.comp and renderer_vulkan/vk_compute_pass.cpp ASTCDecoderPass, GPL), the CPU
-// unswizzle suyu's (video_core/textures/decoders.cpp, with the NS2 GOB swizzle).
+// unswizzle suyu's (video_core/textures/decoders.cpp, with the console GOB swizzle).
 //
 // Formats share images by class: an image is made in the format first asked for (sRGB as its UNORM twin), with
 // MUTABLE_FORMAT, so that a texture rendered as RGBA8 and sampled as RGBA8_SRGB, or written as R32UI and read as
@@ -44,6 +44,8 @@
 #include "texture_budget.h"
 #include "texture_tiles.h"   // (longshot #1603)
 #include "sieve_evict.h"     // (longshot #2810)
+#include "turbo_switches.h"  // (TURBO1)
+#include "auto_diag.h"       // (TURBO5, DIAG1)
 
 #include <span>
 
@@ -91,8 +93,8 @@ extern "C" int hos_ps5_unit_data(uintptr_t addr);
 extern "C" uint64_t hos_ps5_direct_room(void);   // (host/ps5/win32_ps5.c: the title's free direct memory in all)
 extern "C" int hos_ps5_mem_emergency(void);     // (host/ps5/win32_ps5.c: the memory guard's emergency)
 extern "C" void hos_ps5_cold_open(const void* at, size_t size);   // (COLDRUN1: guest memory about to be read whole, its faults spared)
-extern "C" int hos_oot_menu_open(void);         // (host/oot_menu.c, MN1: the game's pause or panel menu is up)
-extern "C" int hos_oot_menu_pages(void);        // (host/oot_menu.c, MC1: that, or a page opened from it: the save files' lists)
+extern "C" int hos_game_menu_open(void);         // (host/game_menu.c, MN1: the game's pause or panel menu is up)
+extern "C" int hos_game_menu_pages(void);        // (host/game_menu.c, MC1: that, or a page opened from it: the save files' lists)
 #endif
 
 namespace mkwvk {
@@ -107,7 +109,7 @@ static inline void texture_written_set(Texture& t, bool v) {
 }
 #ifdef __PROSPERO__
 // (PS5) The game's memory, the renderer's and the textures share the title's 13.2 GB, and a request of the game's that fails
-// ends the title: it writes to the page it did not get (Hyrule Castle Town on arrival, twice in three runs, and after a while
+// ends the title: it writes to the page it did not get (the town on arrival, twice in three runs, and after a while
 // of play). So the last HOS_PS5_TEX_RESERVE_MB of free memory (1024) are the game's: below that a decoded ASTC texture, the
 // renderer's largest kind and the only one a level may be left out of, is made at 128 texels at most (32 below half of it),
 // and evict_textures makes it again at its own size once more than the reserve and a quarter is free.
@@ -123,7 +125,7 @@ uint64_t ps5_evict_band() {
     static const uint64_t v = (uint64_t)(getenv("RX_VK_EVICT_BAND_MB") ? std::max(0, atoi(getenv("RX_VK_EVICT_BAND_MB"))) : 256) << 20;
     return v;
 }
-// (2026-12-17, TURNKEEP1) Hyrule Field and Kakariko sit at 900-1060 MB free from the second area on, right at the 1024 MB line above:
+// (2026-12-17, TURNKEEP1) the open field and the village sit at 900-1060 MB free from the second area on, right at the 1024 MB line above:
 // what left the view went after three seconds and came back at the next turn, read, decoded and packed again (test22.log: 3,800 let go a
 // minute against 1,600 with 2 GB free), and auxiliary maps were made at 512 texels just under the line and again at their own size just
 // over it (2,400 made, 1,531 of them twice). So what asks during play now uses half of the band that was never the game's to need: the
@@ -152,7 +154,7 @@ static std::atomic<uint64_t> tp_frame{~0ull}, tp_bytes{0}, tp_small_n{0}, tp_res
 // (TP2, 54.log) the textures the eviction pass let go to be made again at their own size, by their game address: made again they
 // skip the frame's budget. Before, the six of a pass came back in one frame, the first took the budget and the other five were
 // made small again; a big ground or path texture (16-21 MB at its own size) was almost never the first, and stayed small under
-// Link. The pass now lets go by bytes instead (the budget's worth a pass, one at least), so the remakes are spread there
+// the hero. The pass now lets go by bytes instead (the budget's worth a pass, one at least), so the remakes are spread there
 static std::atomic<uint64_t> tp_last_small{0};   // (TP5: the frame a texture was last made small: the turn's still going)
 static std::mutex tp_mu;
 static std::unordered_map<uint64_t, uint64_t> tp_remaking;   // gpu address -> guest size
@@ -340,7 +342,7 @@ std::unordered_map<Key, std::unique_ptr<Texture>, KeyHash> textures;
 TexGetMemo tex_get_memo{};
 std::unordered_multimap<uint64_t, Texture*> by_gpu;
 // (longshot) The textures a pass has rendered into (first_render_frame set: texture_rendered adds one there, once), for the
-// dead targets' sweep at every present: a few hundred of the table's thousands (5,000 textures in Castle Town's market, which
+// dead targets' sweep at every present: a few hundred of the table's thousands (5,000 textures in the town's market, which
 // the sweep walked twice a present, 0.33 ms of the render thread, to find the render targets among them). Every erase from
 // `textures` takes its textures out first (rendered_forget): a pointer here is always one the table owns
 std::vector<Texture*> rendered_targets;
@@ -393,10 +395,10 @@ struct Dead {
 };
 std::deque<Dead> dead;
 
-// ---- (longshot) Render target images, reused. OoT makes a frame's transient targets in a scratch heap whose offsets shift with
+// ---- (longshot) Render target images, reused. The game makes a frame's transient targets in a scratch heap whose offsets shift with
 // what came before them in the frame (the dead targets, texture_frame): each shifted one was a texture of its own with a new image,
 // and every 60 presents the sweep let go of the dead ones, 300-700 at once, destroyed in the next present: 20-50 ms on the thread
-// replaying, once a second while the camera moves (RTX 5070, Kokiri Forest: 10,500 images made and destroyed in 4.5 minutes,
+// replaying, once a second while the camera moves (RTX 5070, the first forest: 10,500 images made and destroyed in 4.5 minutes,
 // 17 GB). Now a render target's image whose texture is gone waits in a pool by its create info, views and all, and a new texture
 // of the same create info takes it; it is put into GENERAL from UNDEFINED and cleared as a new one is (create), so nothing it held
 // shows. Only images made for a target (texture_get's !for_sampling) are pooled. The pool is bounded (RX_VK_TARGET_POOL_MB, default
@@ -835,10 +837,10 @@ VkPipeline astc_pipe = VK_NULL_HANDLE;
 /// (longshot) ASTC decoded on the CPU, not by the GPU decoder: RX_VK_ASTC_CPU by the switches' rule; unset, on Windows
 /// with the graphics built into AMD's desktop CPUs: Ryzen 7000 (Raphael, PCI 0x164E) and Ryzen 9000 (Granite Ridge,
 /// 0x13C0), the same 2-CU RDNA 2 part; not the APUs' larger iGPUs (680M, 780M, 890M). A Ryzen 9 7900X's (driver
-/// 26.10.1, the screen on another card) lost the device within seconds of Kokiri Forest loading in 7 runs of 8: the
+/// 26.10.1, the screen on another card) lost the device within seconds of the first forest loading in 7 runs of 8: the
 /// terrain's two 1365 x 1365 x 90 ASTC arrays, decoded and re-encoded as BC3 in one upload submission (some 2000
 /// dispatches), held it for 4-6 s before Windows reset it. Decoded on the CPU, about 6 s an array on the replay thread
-/// (a pause as the area loads), it loaded Kokiri Forest 4 times of 4. The textures are then RGBA8 (no BC3), in the
+/// (a pause as the area loads), it loaded first forest 4 times of 4. The textures are then RGBA8 (no BC3), in the
 /// system memory an integrated GPU draws from anyway. Ryzen 9000's was not tried
 bool astc_on_cpu() {
     static const bool on = [] {
@@ -909,7 +911,7 @@ bool astc_ready() {
     vkDestroyShaderModule(dev.device, m, nullptr);
     if (r != VK_SUCCESS) return false;
     state = 1;
-    logf("vk: ASTC is decoded on the GPU (Eden's decoder, NS2 tiling)");
+    logf("vk: ASTC is decoded on the GPU (Eden's decoder, console tiling)");
     return true;
 }
 
@@ -1326,7 +1328,7 @@ VkFormat astc_kept_format(const nvn_tex* t, int bw, int bh) {
         static const bool color_bc7 = getenv("RX_VK_ASTC_COLOR_BC7") && atoi(getenv("RX_VK_ASTC_COLOR_BC7")) != 0;
         // (2026-11-30, BC2S: the choice sticks to the texture. Made by free memory at each creation, a texture first kept as BC7
         // could be made again as BC1 when memory dipped (a restore at its own size, a remake after an eviction): another format
-        // for the same game texture mid-play, the moment new textures come in (Link's wet look: white, then see-through, for a
+        // for the same game texture mid-play, the moment new textures come in (the hero's wet look: white, then see-through, for a
         // flash at the first water, declogs 7 with BC2C on). The first choice for a texture's storage, format and size is kept)
         bool bc7_pick = false;
         if (a == 0 && color_bc7 && bc7_enabled() && t->d.format >= 0x87 && t->d.format <= 0x94) {
@@ -1358,7 +1360,7 @@ VkFormat astc_kept_format(const nvn_tex* t, int bw, int bh) {
         // own) as BC7, not BC1. BC1 puts a block's colours on one line through RGB, so independent channels bleed into each other;
         // declogs/16.log: with RX_VK_ASTC_BC1=0 (every opaque ASTC as BC7) the building shadows that went missing up close came back,
         // where RX_VK_ASTC_COLOR_BC7=1 (the colour ones alone as BC7) had not brought them. RX_VK_ASTC_AUX_BC7=1 (opt-in): aux maps
-        // BC7, colour maps BC1 as before (Link's colour as BC7 went with the first water's flash, declogs 7)
+        // BC7, colour maps BC1 as before (the hero's colour as BC7 went with the first water's flash, declogs 7)
         static const bool aux_bc7 = getenv("RX_VK_ASTC_AUX_BC7") && atoi(getenv("RX_VK_ASTC_AUX_BC7")) != 0;
         if (a == 0 && aux_bc7 && bc7_enabled() && !(t->d.format >= 0x87 && t->d.format <= 0x94)) {
             static std::atomic<uint64_t> n_aux{0};
@@ -1575,7 +1577,7 @@ void bc_encode_into(VkCommandBuffer cmd, uint32_t w, uint32_t h, uint32_t n, Tex
     full_barrier(cmd);
     // (Longshot #2015, ed602b94) the buffer's rows and layers given in whole blocks, as the encoder wrote them: left at 0, the
     // driver worked the layers' pitch out from the extent, and a level not a multiple of 4 (the terrain's 1365 x 1365 material
-    // arrays) came out wrong after a run's first layer on AMD's Windows driver: Hyrule Field's ground in a grid of dark lines
+    // arrays) came out wrong after a run's first layer on AMD's Windows driver: the open field's ground in a grid of dark lines
     const VkBufferImageCopy c{0, pc.blocks_x * 4, pc.blocks_y * 4, {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, n}, {dx, dy, 0}, {w, h, 1}};
     vkCmdCopyBufferToImage(cmd, bc_out, dst.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     full_barrier(cmd);   // (the scratch and the buffer are the next part's)
@@ -1941,8 +1943,8 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     return true;
 }
 
-// ---- big block-linear textures unswizzled on the GPU (Eden's block_linear_unswizzle_2d.comp, GPL, with the Switch
-// 2 tiling): the shader reads the storage where it is, in its imported pool, and writes the image. The course maps
+// ---- big block-linear textures unswizzled on the GPU (Eden's block_linear_unswizzle_2d.comp, GPL, with the original console
+// tiling): the shader reads the storage where it is, in its imported pool, and writes the image. The course maps
 // the title loads at each scene change (six of 349 MB) were copied into staging and unswizzled on the CPU: ~200 ms
 // of the replay thread. RX_VK_GPU_UNSWIZZLE=0: on the CPU. ----
 struct UnswizzlePush {
@@ -2111,7 +2113,7 @@ struct UploadLayoutGuard {
 /// (2026-12-17, PARTUP1) A few KB of a big texture written by the CPU: the CPU's route uploads the GOB rows they are in, the GPU's does
 /// every layer of every level touched, and first imports the storage if it was let go. test10.log: the field's 1800x1380 x8 R16 map,
 /// 39 MB, written 1-2 KB at a time as things in the grass change, whole each time: 26 ms of the replay thread and the GPU's
-/// work after it, the hitches while walking about Hyrule Field and Kakariko. Under an eighth of it and 2 MB: by the CPU
+/// work after it, the hitches while walking about the open field and the village. Under an eighth of it and 2 MB: by the CPU
 bool few_rows(uint64_t total, const Ranges* dirty) {
     if (!dirty) return false;
     uint64_t n = 0;
@@ -2535,6 +2537,7 @@ struct UpSlow { int64_t ns; uint32_t w, h, layers, nvn; int route; uint64_t byte
 std::vector<UpSlow> up_slowest;
 std::mutex up_mu;   // (uploads may come from a parallel replay's threads)
 std::atomic<int64_t> frame_upload_ns{0};   // (this frame's time in upload(), every thread's)
+std::atomic<int64_t> all_upload_ns{0};     // (TURBO8, FL1: and since the start)
 std::atomic<int64_t> frame_astc_uploads{0}, frame_astc_bytes{0};   // (2026-12-02, UPLOAD_GPU_CAP: GPU ASTC work queued this frame)
 std::atomic<int64_t> st_deferred{0}, st_deferred_frame{0};
 void upload_frame_report() {
@@ -2570,6 +2573,7 @@ bool upload(Texture& tex, const Ranges* dirty) {
     const bool ok = upload_inner(tex, dirty);
     const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     frame_upload_ns.fetch_add(ns, std::memory_order_relaxed);
+    all_upload_ns.fetch_add(ns, std::memory_order_relaxed);   // (TURBO8, FL1)
     if (up_route == UP_ASTC) {
         frame_astc_uploads.fetch_add(1, std::memory_order_relaxed);
         frame_astc_bytes.fetch_add((int64_t)tex.guest_size, std::memory_order_relaxed);
@@ -2625,7 +2629,7 @@ void reuse_released(const nvn_tex* t) {
 }
 // (HM1, 2026-11-24: Longshot #2343's RX_VK_HASH_MEMO, nightly-786) The hash remembered by the storage and the shape, with the
 // memory generation it was taken at: the same texture made again over storage no page of which was written since takes it
-// without reading the storage again (upstream: a turn in Kokiri hashed ~1.8 ms of it a frame; on the PS5 every byte read is
+// without reading the storage again (upstream: a turn in the first forest hashed ~1.8 ms of it a frame; on the PS5 every byte read is
 // GDDR6 latency on the replay thread, and the texture budget makes the same ASTC textures again after each eviction). The
 // generation is taken before the hash, so a write during it makes the memo older than the bytes, never newer: the guard the
 // texture dirty checks already trust (memory_written_since). Bounded: cleared past 200,000 entries (~10 MB at most).
@@ -2716,7 +2720,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
     const uint32_t nthreads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
     // (longshot #790) only the parts of the storage that hold data. On the console a guest unit nothing touched (or that the
     // zero reclaim gave back) is zero, and reading it backed it with 64 KiB of direct memory: the 12288 x 12288 D16 shadow map,
-    // 284 of its 288 MB never written, became guest memory at each Hyrule Field load. RX_VK_ZERO_HOLES=0: the whole storage read
+    // 284 of its 288 MB never written, became guest memory at each open field load. RX_VK_ZERO_HOLES=0: the whole storage read
     guest_holes::Extents scan;
     bool holes_used = false;
 #if defined(__PROSPERO__)
@@ -2873,8 +2877,8 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     if (upload_all_zero(tex, total, dirty, widen_from != 0, large_zero_checked)) return true;
     {   // (DZ1, 2026-11-24: Longshot #2343's RX_VK_DEPTH_ZERO, nightly-786) a depth buffer read before the GPU drew it, its
         // storage all zero: cleared on the GPU, not unswizzled on the CPU (upload_all_zero takes only storage 32 MB and more;
-        // these are 1-9 MB). Upstream, Kokiri: 15 of 25 such reads were of zero storage, the shadow maps the game draws at one
-        // size (816 x 816) and samples at another (812, 813) over the same memory; 469 in a Castle Town arm on a Steam Deck.
+        // these are 1-9 MB). Upstream, the first forest: 15 of 25 such reads were of zero storage, the shadow maps the game draws at one
+        // size (816 x 816) and samples at another (812, 813) over the same memory; 469 in a town arm on a Steam Deck.
         // Depth formats never take the GPU unswizzle (upload_unswizzle_gpu), so each was a CPU unswizzle on the replay thread.
         // The bytes checked are guest_bytes', exactly those the CPU route reads next if they are not zero (no extra memory
         // touched); a depth image cleared to 0 is what unswizzling zero storage makes. RX_VK_DEPTH_ZERO=0: off
@@ -3586,7 +3590,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 #ifdef __PROSPERO__
         if (astc && !x.sparse) {   // (memory short: small for now, ps5_tex_reserve)
             const uint64_t room = hos_ps5_direct_room(), reserve = ps5_tex_reserve();
-            // (2026-11-23, T1) tiers, not 128 at once under the reserve: Castle Town sits at 900-1000 MB free of the 1024 kept,
+            // (2026-11-23, T1) tiers, not 128 at once under the reserve: the town sits at 900-1000 MB free of the 1024 kept,
             // and 2000 new textures made at 128 texels (the rock path as mush, newlogs5.log) stayed so, for they are made again
             // at their own size only over 1280 MB free. Now 512 while over 7/8 of the reserve free (896 MB, about where the town
             // already sat: a 1024 texture takes a quarter of its memory, the top level left out), 128 while over half (512 MB),
@@ -3723,7 +3727,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 #endif
         static const uint64_t low = (uint64_t)(getenv("RX_VK_ASTC_BC_MB") ? std::max(0, atoi(getenv("RX_VK_ASTC_BC_MB"))) : kDefaultAstcBcMb) << 20;
         // (issue 519: on a card the driver gives under 6 GB, the finer ones too. An RTX 3050 Laptop (4 GB, 3.3 allowed)
-        // held 1.75 GB of decoded ASTC in Goron City, drawn every frame: 5.6 GB used of 3.3, paged, 4 fps. As BC3, a
+        // held 1.75 GB of decoded ASTC in the mountain town, drawn every frame: 5.6 GB used of 3.3, paged, 4 fps. As BC3, a
         // quarter. Now 8 GB cards and integrated GPUs too: astc_bc_policy.h. RX_VK_ASTC_BC_ALL=1 or 0 says so on any card)
         static const bool all = [] {
             if (const char* e = getenv("RX_VK_ASTC_BC_ALL")) return e[0] == '1';
@@ -3743,7 +3747,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // (not one with its top levels left out and a single layer: copies into those levels are blitted into its
         // first, which BC3 cannot take; trimmed, it is small)
         // (longshot-amd) AMD's drivers sample BC levels wrong when a level's block grid is not level 0's halved: 1365 texels
-        // are 342 blocks, but level 2 (341 texels) is 86 blocks, not 342 >> 2 = 85. Ocarina's terrain material arrays
+        // are 342 blocks, but level 2 (341 texels) is 86 blocks, not 342 >> 2 = 85. Flute's terrain material arrays
         // (1365 x 1365 x 90) then draw a grid of dark lines along the terrain's seams, worse in the distance (Lichii #448 found
         // it on an RX 6600 XT; an RX 6700 XT here). On AMD such a texture is encoded at the nearest size whose blocks halve
         // evenly down to its 16-texel levels (1365 -> 1536, 683 -> 768; 768 and 1536 stay) and keeps only the levels that
@@ -3821,7 +3825,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         VkImageFormatProperties limits{};
         // (asked without STORAGE: AMD's driver checks that against the compressed format and says no, though it makes
         // the image and its raw views (RX 6600 XT, amdvlk); without them the game's BC encoders wrote nowhere and
-        // Link's clothes showed stale blocks. If the image is then refused, it is made again without)
+        // the hero's clothes showed stale blocks. If the image is then refused, it is made again without)
         // (RX_VK_BC_STORAGE=0: compressed images without it, as before v2.0.8 on AMD: issue 1278, an RX 6700 XT's GPU time 6-12 ms
         // a frame on v2.0.6 and 60-100 ms on v2.0.11, the game's BC encoders running there since 04675cf being the lead)
         static const bool bc_storage = !getenv("RX_VK_BC_STORAGE") || atoi(getenv("RX_VK_BC_STORAGE")) != 0;
@@ -3948,7 +3952,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     di.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &di);
     if (depth) {
-        // (2026-11-22, the sky flash) a new depth image starts at the far plane (1.0), not at 0.0. OoT's depth is near 0 / far 1
+        // (2026-11-22, the sky flash) a new depth image starts at the far plane (1.0), not at 0.0. The game's depth is near 0 / far 1
         // (its clears are to 1.0). Its half-size depth (873x491 here) is a transient target the game clears only when it asks for it:
         // the depth copy (ddd080229f785e4d) writes all of it but the sky, and the clouds (1b1b8588d429cfed) test LEQUAL against the sky
         // part. On the console that memory still holds the last frame's far plane; here an image made again there started at 0.0 (the
@@ -3962,7 +3966,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // (the sizes of the depth images made so far, not square ones: the shadow maps are square, the screen's are not)
         // (sky-test-14: half of ANY earlier one also took 436x245, a quarter-size depth, and the world still washed white for single
         // frames: only half of the LARGEST non-square one now, the screen's own depth: 873x491 of 1746x982)
-        // (sky-test-23: "half of the LARGEST" broke after the Temple of Time: a larger depth image made there moved the mark, and back
+        // (sky-test-23: "half of the LARGEST" broke after the old temple: a larger depth image made there moved the mark, and back
         // in the field the 873x491 one started at 0.0 again, the clouds flashing. Now: half of ANY screen-sized one (non-square, 1024
         // wide or more) seen so far. 436x245 (half of 873x491, not screen-sized) stays out: at 1.0 it washed the world white)
         static std::mutex sizes_mu;
@@ -4060,12 +4064,76 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 } // namespace
 
 std::atomic<uint64_t> work_epoch{0};
+thread_local bool dispatch_barrier_owed = false;   // (TURBO1 Phase 0c, vk_work.h)
 namespace {
 // (each thread's own: the display thread's present records barriers too)
 thread_local VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;   // (the command buffer this thread's last full barrier went into, and the work count then)
 thread_local uint64_t last_barrier_epoch = 0;
 std::atomic<int64_t> st_barriers_made{0}, st_barriers_left_out{0};
+// (TURBO1 Phase 0c, upstream #4224) Dispatch-to-dispatch barrier elision tracking
+thread_local uint64_t game_dispatch_epoch = UINT64_MAX;
+thread_local VkCommandBuffer owed_cmd = VK_NULL_HANDLE;
+std::atomic<int64_t> st_barriers_owed{0};
+bool only_game_dispatches(VkCommandBuffer cmd) {
+    const uint64_t cur = work_epoch.load(std::memory_order_relaxed);
+    return !par_active.load(std::memory_order_relaxed) && cmd == last_barrier_cmd &&
+           (cur == last_barrier_epoch || cur == game_dispatch_epoch);
+}
 } // namespace
+int barrier_lean_mode() {
+    static const int mode = [] {
+#ifdef __PROSPERO__
+        const bool here = dev.driver_id == VK_DRIVER_ID_MESA_RADV;
+#else
+        const bool here = false;   // (another driver may want the source's access: only what is asked for)
+#endif
+        const char* e = getenv("RX_VK_BARRIER_LEAN");
+        int m = here && turbo::on() ? 2 : 0;
+        if (e && *e) m = env_value_off(e) ? 0 : std::clamp(atoi(e), 1, 2);
+        const char* par = getenv("RX_VK_PARALLEL");
+        if (par && atoi(par) >= 2) m = 0;   // (its segments share command buffers between threads)
+        if (m || turbo::on())
+            logf("vk: barriers between the GPU's passes %s (GB1, RX_VK_BARRIER_LEAN=%d)",
+                 m == 2 ? "keep its L2 cache, and its colour and depth caches where nothing was drawn"
+                 : m    ? "keep its L2 cache"
+                        : "write its L2 cache back and drop it, each one",
+                 m);
+        return m;
+    }();
+    return auto_diag::held(auto_diag::kBarriers) ? 0 : mode;   // (DIAG1)
+}
+namespace {
+struct BarrierWhy {   // (what asked for the full barriers recorded: a handful of literals, told apart by their address)
+    const char* why = nullptr;
+    int64_t n = 0;
+};
+thread_local BarrierWhy barrier_whys[24];
+inline void barrier_why_note(const char* why) {
+    for (BarrierWhy& w : barrier_whys) {
+        if (!w.why) w.why = why;
+        if (w.why != why) continue;
+        w.n++;
+        return;
+    }
+}
+}   // namespace
+std::string barrier_whys_take(double frames) {   // (the calling thread's, the most first: "barrier (dispatch) 113.5; ...", and from 0 again)
+    std::vector<BarrierWhy> v;
+    for (BarrierWhy& w : barrier_whys)
+        if (w.n) v.push_back(w), w.n = 0;
+    std::sort(v.begin(), v.end(), [](const BarrierWhy& a, const BarrierWhy& b) { return a.n > b.n; });
+    std::string s;
+    for (const BarrierWhy& w : v) {
+        char b[120];
+        snprintf(b, sizeof b, "%s%s %.1f", s.empty() ? "" : "; ", !strncmp(w.why, "barrier ", 8) ? w.why + 8 : w.why, w.n / frames);
+        s += b;
+    }
+    return s;
+}
+void barrier_lean_stats(int64_t* seen, int64_t* no_l2, int64_t* no_rb) {   // (the calling thread's: the replay's records them)
+    const barrier_lean::Slots& s = g_barrier_slots;
+    *seen = s.n, *no_l2 = s.no_l2, *no_rb = s.no_rb;
+}
 void barrier_stats(int64_t* made, int64_t* left_out) {
     *made = st_barriers_made.load(std::memory_order_relaxed), *left_out = st_barriers_left_out.load(std::memory_order_relaxed);
 }
@@ -4073,13 +4141,16 @@ void barrier_stats(int64_t* made, int64_t* left_out) {
 // (longshot) A full barrier right after another one on the same command buffer, no command that does or orders GPU work in between
 // (vk_work.h counts them), orders nothing the first did not: left out. The game's own barrier (end of a pass), then the next pass's
 // start barrier, then a dispatch's, were two or three in a row. RX_VK_BARRIER_DEDUPE_OFF=1: all recorded, as before.
-void full_barrier(VkCommandBuffer cmd, const char* why) {
+void full_barrier(VkCommandBuffer cmd, const char* why, bool keep) {
     static const bool off = env_on("RX_VK_BARRIER_DEDUPE_OFF");
     const bool dedupe = !off && !par_active.load(std::memory_order_relaxed);   // (a parallel replay's threads share command buffers and the count)
-    if (dedupe && cmd == last_barrier_cmd && work_epoch.load(std::memory_order_relaxed) == last_barrier_epoch) {
+    if (dedupe && cmd == last_barrier_cmd && work_epoch.load(std::memory_order_relaxed) == last_barrier_epoch &&
+        !(keep && g_barrier_slots.last_lean)) {
         st_barriers_left_out.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (keep && barrier_lean_mode()) g_barrier_slots.of(cmd).memory = true;   // (GB1)
+    barrier_why_note(why);
     st_barriers_made.fetch_add(1, std::memory_order_relaxed);
     GprofSpan gp(cmd, why);   // (RX_VK_PASS_TIMING: what a barrier costs the GPU that has nothing left to wait for)
     VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -4091,6 +4162,33 @@ void full_barrier(VkCommandBuffer cmd, const char* why) {
     d.pMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &d);
     last_barrier_cmd = cmd, last_barrier_epoch = work_epoch.load(std::memory_order_relaxed);
+}
+
+// (TURBO1 Phase 0c, upstream #4224) Game dispatches after nothing but game dispatches since the last full barrier
+// need no full barrier between them: NVN orders compute dispatches only on explicit nvnCommandBufferBarrier.
+void dispatch_start_barrier(VkCommandBuffer cmd) {
+    const bool wait = turbo::dispatch_wait();
+    dispatch_barrier_owed = false;
+    const uint64_t cur = work_epoch.load(std::memory_order_relaxed);
+    if (!wait && cur != last_barrier_epoch && only_game_dispatches(cmd)) {
+        st_barriers_left_out.fetch_add(1, std::memory_order_relaxed);
+        dispatch_barrier_owed = true, owed_cmd = cmd;
+        return;
+    }
+    full_barrier(cmd, "barrier (dispatch)");
+}
+void dispatch_owed_barrier() {
+    dispatch_barrier_owed = false;
+    st_barriers_owed.fetch_add(1, std::memory_order_relaxed);
+    full_barrier(owed_cmd, "barrier (dispatch, owed to renderer work)");
+}
+int64_t dispatch_barriers_owed() { return st_barriers_owed.load(std::memory_order_relaxed); }
+DispatchOwedEnd::~DispatchOwedEnd() { dispatch_barrier_owed = false; }
+DispatchArgsRead::DispatchArgsRead() : owed(dispatch_barrier_owed) { dispatch_barrier_owed = false; }
+DispatchArgsRead::~DispatchArgsRead() { dispatch_barrier_owed = owed; }
+GameDispatch::GameDispatch(VkCommandBuffer cmd) : run(only_game_dispatches(cmd)) { dispatch_barrier_owed = false; }
+GameDispatch::~GameDispatch() {
+    if (run) game_dispatch_epoch = work_epoch.load(std::memory_order_relaxed);
 }
 
 namespace {
@@ -4134,6 +4232,9 @@ void pass_start_barrier(VkCommandBuffer cmd) {
 void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
     last_barrier_cmd = VK_NULL_HANDLE;
     last_pass_end_cmd = VK_NULL_HANDLE;   // (a new recording: its command buffers start afresh, whatever their handles held)
+    game_dispatch_epoch = UINT64_MAX;
+    dispatch_barrier_owed = false;
+    g_barrier_slots.begin();   // (GB1)
     up_cmd = upload;
     up_rec_id = next_rec_id.fetch_add(1, std::memory_order_relaxed);   // (DS1)
     if (value != rec_value) epoch++;   // (a submission's parts check a texture's memory once: nothing is collected between)
@@ -4329,6 +4430,71 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     return texture_touch(tex, for_sampling);
 }
 
+// (TURBO1 Phase 1) Read-only, lock-free, mutation-free texture lookup for parallel pre-resolve workers.
+// Caller guarantees replay_mu is held (textures map, destroy_gens, epoch, and page stamps are frozen).
+bool texture_clean_readonly(const Texture* tex) {
+    if (!tex || tex->freed_listed || tex->reuse_retire) return false;
+    static const bool cpu_over_gpu = env_on("RX_VK_CPU_OVER_GPU");
+    static const bool reupload_dim = [] {
+        unsigned rw = 0, rh = 0;
+        const char* e = getenv("RX_VK_REUPLOAD_DIM");
+        return e && sscanf(e, "%ux%u", &rw, &rh) == 2 && rw > 0;
+    }();
+    if (cpu_over_gpu || reupload_dim) return false;
+    if (tex->gpu_written && !tex->released && !tex->only_cleared) return true;
+    if (!tex->uploaded || tex->gpu_written || tex->released) return false;
+    if (tex->upload_value == rec_value && tex->upload_seg > tl_seg) return false;
+    if (tex->checked_epoch == epoch || tex->retry_frame > frame_no) return true;
+    if (wrote_regions::any(tex->gpu, tex->gpu + std::max<uint64_t>(tex->guest_size, 1))) return false;
+    constexpr uint64_t kVirtual = 1ull << 40;
+    if (tex->gpu < kVirtual) {
+        if (memory_written_since(tex->guest, tex->guest_size, tex->upload_gen)) return false;
+    } else {
+        const uint32_t maps_gen = host->maps_generation() + host->vmap_generation();
+        if (tex->runs_maps_gen != maps_gen) return false;
+        for (const auto& r : tex->runs)
+            if (memory_written_since(r.guest, r.n, tex->upload_gen)) return false;
+    }
+    return true;
+}
+
+Texture* texture_get_readonly(const nvn_tex* t, bool for_sampling) {
+    if (!t || !t->gpu || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return nullptr;
+    const VkFormatInfo fi = vk_format(t->d.format);
+    if (fi.format == VK_FORMAT_UNDEFINED) return nullptr;
+    int bw = 1, bh = 1;
+    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
+    if (bpb <= 0) return nullptr;
+    Key k{};
+    k.gpu = t->gpu;
+    k.target = (uint32_t)t->d.target;
+    if (k.target == NVN_TEXTURE_TARGET_CUBEMAP) k.target = NVN_TEXTURE_TARGET_2D_ARRAY;
+    if (k.target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY) k.target = NVN_TEXTURE_TARGET_2D_ARRAY;
+    if (k.target == NVN_TEXTURE_TARGET_RECTANGLE) k.target = NVN_TEXTURE_TARGET_2D;
+    k.width = t->d.width, k.height = t->d.height;
+    k.depth = t->d.target == NVN_TEXTURE_TARGET_CUBEMAP ? 6 : t->d.depth;
+    if (k.target == NVN_TEXTURE_TARGET_2D) k.depth = 1;
+    k.levels = std::max(1u, t->d.levels);
+    k.samples = std::max(1, t->d.samples);
+    k.layout = nvn_tex_is_linear(&t->d) ? 0x80000000u | (t->d.stride ? t->d.stride : host->tex_linear_stride(&t->d))
+                                        : t->L.tileH | t->L.tileD << 4;
+    k.cls = format_class(fi.format, t->d.format, bpb, fi.astc);
+    auto it = textures.find(k);
+    if (it == textures.end()) return nullptr;
+    Texture* tex = it->second.get();
+    if (!tex || tex->freed_listed || tex->reuse_retire) return nullptr;
+    if (!for_sampling) return tex;
+    return texture_clean_readonly(tex) ? tex : nullptr;
+}
+
+void texture_touch_note_readonly_use(Texture* tex, bool for_sampling) {
+    if (!tex) return;
+    sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
+    tex->last_value = rec_value;
+    if (for_sampling && tex->uploaded && !tex->gpu_written && !tex->released)
+        tex->checked_epoch = epoch;
+}
+
 uint64_t texture_destroy_generation() {
     return destroy_gens.generation();
 }
@@ -4486,7 +4652,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
     if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;
-    // (2026-11-21, base PS5: the sky's clouds and the Temple of Time's light shafts gone for a frame) an image the GPU drew and
+    // (2026-11-21, base PS5: the sky's clouds and the old temple's light shafts gone for a frame) an image the GPU drew and
     // the game finalized, of whose storage only a part changed since (pages of its virtual pool mapped anew, or a part the CPU
     // wrote): its memory never had the drawn texels, and that part holds another use of the game's transient memory, not this
     // image's texels, so it keeps what the GPU drew. klog_60/61: the quarter-res RGBA16F target (437x246 at 0x10000ea0800)
@@ -4677,7 +4843,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         tex->upload_fails = 0;
     } else {
         // (longshot #1162) a BC3 image holds nothing until its encode has run. Marked uploaded, its blocks as the memory had them
-        // were drawn as coloured noise, and never made again unless the game wrote its memory: the path, the trees and Saria
+        // were drawn as coloured noise, and never made again unless the game wrote its memory: the path, the trees and the forest girl
         // after an alt-tab on a 4 GB RX 5500M, its VRAM full and the textures evicted and made again. The other kinds the same
         // way: a first upload that failed (no staging memory, the VRAM or RAM full) left an empty image, and one that failed
         // again dropped what the CPU or a GPU buffer had written since. Nothing is marked done: uploaded, what it was
@@ -4704,12 +4870,22 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
 
 #undef gpu_owned_since
 
-VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
-                         VkFormat* format_out, VkFormat force_format) {
-    if (!tex) return VK_NULL_HANDLE;
+namespace {
+struct ViewParams {
+    VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D;
+    VkFormat f = VK_FORMAT_UNDEFINED;
+    VkImageAspectFlags aspect = 0;
+    uint32_t level0 = 0, nlevels = 1, layer0 = 0, nlayers = 1;
+    VkComponentMapping cm{};
+    VkImageUsageFlags usage = 0;
+    uint64_t key = 0;
+};
+bool compute_view_params(const Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
+                         VkFormat force_format, bool readonly_quiet, ViewParams& out) {
+    if (!tex) return false;
     const int nf = view_nvn_format(t, v);
     const VkFormat f = view_format_of(tex->format, tex->astc, tex->bc, nf, use, force_format);
-    if (f == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
+    if (f == VK_FORMAT_UNDEFINED) return false;
     const bool depth = is_depth_format(tex->format);
 
     const uint32_t vl = view_level(v);
@@ -4727,7 +4903,6 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     if (use == ViewUse::Attachment) {
         nlevels = 1, nlayers = 1;
         type = tex->type == VK_IMAGE_TYPE_1D ? VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
-        // (a slice of a 3D target: a 2D view of it, 2D_ARRAY_COMPATIBLE, the slice as its layer)
         if (tex->type == VK_IMAGE_TYPE_3D) layer0 = std::min(view_layer(v), std::max(1u, tex->depth >> level0) - 1);
     } else if (use == ViewUse::Storage) {
         nlevels = 1;
@@ -4735,35 +4910,31 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
         else if (type == VK_IMAGE_VIEW_TYPE_2D && nlayers > 1) nlayers = 1;
         else if (type == VK_IMAGE_VIEW_TYPE_1D && nlayers > 1) nlayers = 1;
     }
-    // the shader's type over the image's: what Vulkan allows of them
     switch (type) {
     case VK_IMAGE_VIEW_TYPE_1D: case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
-        if (tex->type != VK_IMAGE_TYPE_1D) return VK_NULL_HANDLE;
+        if (tex->type != VK_IMAGE_TYPE_1D) return false;
         if (type == VK_IMAGE_VIEW_TYPE_1D) nlayers = 1;
         break;
     case VK_IMAGE_VIEW_TYPE_2D: case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
-        if (tex->type == VK_IMAGE_TYPE_1D) return VK_NULL_HANDLE;
+        if (tex->type == VK_IMAGE_TYPE_1D) return false;
         if (tex->type == VK_IMAGE_TYPE_3D) {
-            // (a 2D sample instruction over a 3D texture, as Eden's recompiler keeps the instruction's type: its first
-            // slice, one level (VK_EXT_image_2d_view_of_3d). MKW reads a 64 x 64 x 64 texture so, which was sampled
-            // as the dummy)
             if (use == ViewUse::Sample && dev.view_2d_of_3d) {
                 type = VK_IMAGE_VIEW_TYPE_2D, nlevels = 1, layer0 = 0, nlayers = 1;
                 break;
             }
-            if (use != ViewUse::Attachment) return VK_NULL_HANDLE;
+            if (use != ViewUse::Attachment) return false;
         }
         if (type == VK_IMAGE_VIEW_TYPE_2D) nlayers = 1;
         break;
     case VK_IMAGE_VIEW_TYPE_3D:
-        if (tex->type != VK_IMAGE_TYPE_3D) return VK_NULL_HANDLE;
+        if (tex->type != VK_IMAGE_TYPE_3D) return false;
         layer0 = 0, nlayers = 1;
         break;
     case VK_IMAGE_VIEW_TYPE_CUBE: case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
-        if (!tex->cube) return VK_NULL_HANDLE;
+        if (!tex->cube) return false;
         if (type == VK_IMAGE_VIEW_TYPE_CUBE) nlayers = 6;
         else nlayers = std::max(6u, nlayers / 6 * 6);
-        if (layer0 + nlayers > tex->layers) return VK_NULL_HANDLE;
+        if (layer0 + nlayers > tex->layers) return false;
         break;
     default: break;
     }
@@ -4774,7 +4945,6 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
         unsigned sw[4] = {d.swizzle_r, d.swizzle_g, d.swizzle_b, d.swizzle_a};
         if (v && v->set_swizzle)
             for (int i = 0; i < 4; i++) sw[i] = v->swz[i];
-        // (X formats read alpha as one)
         switch (nf) {
         case NVN_FORMAT_RGBX8: case NVN_FORMAT_RGBX8SN: case NVN_FORMAT_RGBX8UI: case NVN_FORMAT_RGBX8I:
         case NVN_FORMAT_RGBX16F: case NVN_FORMAT_RGBX16: case NVN_FORMAT_RGBX16SN: case NVN_FORMAT_RGBX16UI:
@@ -4786,38 +4956,74 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
             break;
         default: break;
         }
-        // (RGB5A1 and RGB5 have R in the low bits, their A1R5G5B5 image B)
         if (nf == NVN_FORMAT_RGB5A1 || nf == NVN_FORMAT_RGB5)
             for (unsigned& s : sw)
                 s = s == NVN_TEXTURE_SWIZZLE_R ? NVN_TEXTURE_SWIZZLE_B : s == NVN_TEXTURE_SWIZZLE_B ? NVN_TEXTURE_SWIZZLE_R : s;
-        static const bool swap_9e5 = env_on("RX_VK_9E5_SWAP");   // (longshot, diagnosis: R and B swapped)
+        static const bool swap_9e5 = env_on("RX_VK_9E5_SWAP");
         if (swap_9e5 && nf == NVN_FORMAT_RGB9E5F) std::swap(sw[0], sw[2]);
         cm = {component(sw[0]), component(sw[1]), component(sw[2]), component(sw[3])};
-        static const bool log_swizzle = env_on("RX_VK_LOG_SWIZZLE");   // (longshot: RGB9E5 and R11G11B10 views)
-        static int swizzle_logged;
-        if (log_swizzle && nf == NVN_FORMAT_RGB9E5F && swizzle_logged++ < 12)
-            logf("vk: sampled view of #%u NVN %#x as vk %d: swizzle %u %u %u %u (descriptor %u %u %u %u, view %d)", tex->id,
-                 nf, (int)f, sw[0], sw[1], sw[2], sw[3], d.swizzle_r, d.swizzle_g, d.swizzle_b, d.swizzle_a,
-                 v && v->set_swizzle ? 1 : 0);
+        if (!readonly_quiet) {
+            static const bool log_swizzle = env_on("RX_VK_LOG_SWIZZLE");
+            static int swizzle_logged;
+            if (log_swizzle && nf == NVN_FORMAT_RGB9E5F && swizzle_logged++ < 12)
+                logf("vk: sampled view of #%u NVN %#x as vk %d: swizzle %u %u %u %u (descriptor %u %u %u %u, view %d)", tex->id,
+                     nf, (int)f, sw[0], sw[1], sw[2], sw[3], d.swizzle_r, d.swizzle_g, d.swizzle_b, d.swizzle_a,
+                     v && v->set_swizzle ? 1 : 0);
+        }
     }
     uint64_t key = mix((uint64_t)use, (uint64_t)type);
     key = mix(key, (uint64_t)f << 32 | aspect);
     key = mix(key, (uint64_t)level0 << 48 | (uint64_t)nlevels << 32 | (uint64_t)layer0 << 16 | nlayers);
     key = mix(key, (uint64_t)cm.r << 24 | (uint64_t)cm.g << 16 | (uint64_t)cm.b << 8 | cm.a);
-    if (format_out) *format_out = f;
-    const VkImageUsageFlags usage = use == ViewUse::Sample ? VK_IMAGE_USAGE_SAMPLED_BIT
-                                  : use == ViewUse::Storage ? VK_IMAGE_USAGE_STORAGE_BIT
-                                  : depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-                                          : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    return cached_image_view(tex, key, [&](VkResult* result) {
-        const VkImageView view = make_view(tex, type, f, aspect, level0, nlevels, layer0, nlayers, cm, usage, result);
+    out.type = type;
+    out.f = f;
+    out.aspect = aspect;
+    out.level0 = level0;
+    out.nlevels = nlevels;
+    out.layer0 = layer0;
+    out.nlayers = nlayers;
+    out.cm = cm;
+    out.usage = use == ViewUse::Sample ? VK_IMAGE_USAGE_SAMPLED_BIT
+              : use == ViewUse::Storage ? VK_IMAGE_USAGE_STORAGE_BIT
+              : depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                      : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    out.key = key;
+    return true;
+}
+} // namespace
+
+VkImageView texture_view_readonly(const Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
+                                  VkFormat* format_out, VkFormat force_format) {
+    ViewParams vp;
+    if (!compute_view_params(tex, t, v, type, use, force_format, true, vp)) return VK_NULL_HANDLE;
+    auto it = tex->views.find(vp.key);
+    if (it == tex->views.end()) return VK_NULL_HANDLE;
+    if (format_out) *format_out = vp.f;
+    return it->second;
+}
+
+TextureAttachment texture_attachment_readonly(const Texture* tex, const nvn_tex* t, const nvn_view* v) {
+    TextureAttachment out;
+    if (!tex || (tex->type == VK_IMAGE_TYPE_3D && is_bc(tex->format))) return out;
+    out.view = texture_view_readonly(tex, t, v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Attachment, &out.format);
+    return out;
+}
+
+VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
+                         VkFormat* format_out, VkFormat force_format) {
+    ViewParams vp;
+    if (!compute_view_params(tex, t, v, type, use, force_format, false, vp)) return VK_NULL_HANDLE;
+    if (format_out) *format_out = vp.f;
+    return cached_image_view(tex, vp.key, [&](VkResult* result) {
+        const VkImageView view = make_view(tex, vp.type, vp.f, vp.aspect, vp.level0, vp.nlevels, vp.layer0, vp.nlayers, vp.cm,
+                                           vp.usage, result);
         if (!view) {
             static int logged;
             if (logged++ < 16)
                 logf("vk: view of texture %#llx (%ux%u, vk %d, usage %#x) as vk %d type %d usage %#x "
                      "levels %u+%u layers %u+%u not made",
                      (unsigned long long)tex->gpu, tex->width, tex->height, (int)tex->format, tex->usage,
-                     (int)f, (int)type, usage, level0, nlevels, layer0, nlayers);
+                     (int)vp.f, (int)vp.type, vp.usage, vp.level0, vp.nlevels, vp.layer0, vp.nlayers);
         }
         return view;
     });
@@ -5206,15 +5412,15 @@ bool flush_finish(Flush& f, bool gpu_ok) {
         }
     }
     // (longshot) pages the CPU wrote after the GPU last wrote the texture keep the CPU's bytes: on the console the GPU's
-    // writes are in memory as it renders, and a later CPU write is what is there. OoT reuses a render target's memory
+    // writes are in memory as it renders, and a later CPU write is what is there. The game reuses a render target's memory
     // for scene data and then invalidates a range of it: this wrote the whole texture back over that data, and its
     // SceneLowPriority thread read texels as pointers (an access violation at 0xffffffffffffffff)
     std::vector<std::pair<uint64_t, uint64_t>> cpu_runs;   // (offsets from t.gpu)
     if (ok && t.gpu < (1ull << 40)) memory_written_runs(t.gpu, t.guest_size, t.gpu_gen, cpu_runs);
     uint64_t kept_cpu = 0;
     // (and only into the pages being remapped: those are what the texture's content would be lost from. The rest of it stays where
-    // the game may have put other things since. The watch above does not catch all of those: OoT's SceneLowPriority crash, walking
-    // in Kokiri Forest, was texels landing right beside the remapped pages, on scene data)
+    // the game may have put other things since. The watch above does not catch all of those: the game's SceneLowPriority crash, walking
+    // in the first forest, was texels landing right beside the remapped pages, on scene data)
     const auto write_back = [&](uint64_t whole_gpu, const uint8_t* whole_src, uint64_t whole_n) {
         const uint64_t from = std::max(whole_gpu, clip_lo), to = std::min(whole_gpu + whole_n, clip_hi);
         if (from >= to) return true;
@@ -5347,7 +5553,7 @@ bool flush_texture(Texture& t, uint64_t clip_lo, uint64_t clip_hi) {
     return one[0].ok;
 }
 // (longshot) Small mip-chained textures the GPU drew in one frame: their texels into their memory, from two frames later
-// (drawn_writeback.h has the rule and why: OoT copies a drawn terrain tile's memory on the CPU, and the copy was all
+// (drawn_writeback.h has the rule and why: the game copies a drawn terrain tile's memory on the CPU, and the copy was all
 // zero). Nothing waits for the GPU: a frame's batch has its copies recorded with the present's uploads, and a later
 // frame writes the texels once the GPU is past that recording (a wait here took the frame 3 to 8 ms, and 232 ms behind
 // an area load's uploads). RX_VK_NO_DRAWN_WRITEBACK=1: as before
@@ -5614,7 +5820,7 @@ void texture_written(Texture* tex, const char* why) {
     if (!tex->gpu_written || tex->released) tex->first_written = frame_no, drawn_writeback_note(tex);
     // (longshot) A texture in a virtual pool that the GPU writes first is marked uploaded below without the first upload,
     // which notes its pages' mapping (texture_touch): its first check after the game finalized it took all of its storage
-    // for remapped, and the whole image was uploaded from guest memory over the GPU's texels (OoT's HUD button labels blank
+    // for remapped, and the whole image was uploaded from guest memory over the GPU's texels (the game's HUD button labels blank
     // after a zone change). Noted here instead, by the writers that give a reason: each holds the ParLock a change to the
     // map needs, or is the dry pass (tests/test_drawn_page_map.py lists them). The upscaler's stand-ins give none and run
     // without that lock. A texture clear gives none: resolve() samples its texture first, which notes the map, unless
@@ -6532,16 +6738,16 @@ void texture_frame(uint64_t completed) {
         const int64_t dd = now_d - l_draws;
         l_draws = now_d;
         // (MN1, 2026-11-24: the menu-close hitch) The game's pause and panel menus (items, equipment, map, quest log) cover the
-        // screen and the game draws no world behind them, but the item page's 3D Link takes them to 300-500 draws, past the
+        // screen and the game draws no world behind them, but the item page's 3D hero takes them to 300-500 draws, past the
         // draw-count rule, and RX_VK_EVICT_PAUSE_AGE=1 (in the shipped env since 11-21) turns that rule off. newest-logs/4.log:
         // "641 textures retired ... budget 632" as the menu opened, then on its close a 52 ms upload frame, 218 textures left for
-        // later frames and more upload frames. Here a present while those screens update (host/oot_menu.c, the same hook as
+        // later frames and more upload frames. Here a present while those screens update (host/game_menu.c, the same hook as
         // Sprint's) is a quiet one whatever the draws or that switch. The memory guard's paths still go by real frames.
         // RX_VK_EVICT_MENU_AGE=1: menu frames age the textures, as before
         static const bool menu_age = env_on("RX_VK_EVICT_MENU_AGE");
         static uint64_t menu_run = 0, menu_logged = 0;
         // (2026-12-03, MC1: and the pages opened from the pause menu, the save files' lists: 106.log took the Load list for a load)
-        const bool in_menu = !menu_age && hos_oot_menu_pages();
+        const bool in_menu = !menu_age && hos_game_menu_pages();
         if (in_menu) menu_run++;
         else {
             if (menu_run >= 30 && menu_logged++ < 50)
@@ -6552,7 +6758,7 @@ void texture_frame(uint64_t completed) {
         {   // (ZP, 2026-11-28) a load: a run of presents with fewer than RX_VK_ZONE_DARK_DRAWS draws (250), no menu up, at least
             // RX_VK_ZONE_DARK_RUN long (15: half a second at 30), ended by one that draws the scene again. The map's name is not
             // read on the console (host/hos_main.c builds its readers for the PC's debug tools only), and the pause and panel
-            // menus are told apart by hos_oot_menu_open
+            // menus are told apart by hos_game_menu_open
             static const int64_t dark_draws = getenv("RX_VK_ZONE_DARK_DRAWS") ? std::max(1, atoi(getenv("RX_VK_ZONE_DARK_DRAWS"))) : 250;
             static const uint64_t dark_min = getenv("RX_VK_ZONE_DARK_RUN") ? (uint64_t)std::max(2, atoi(getenv("RX_VK_ZONE_DARK_RUN"))) : 15;
             static uint64_t dark_run = 0;
@@ -6585,7 +6791,7 @@ void texture_frame(uint64_t completed) {
         // hundreds of MB to over a GB (the course maps, the terrain's ASTC arrays), and that host memory was kept)
         // (longshot: 64 on a card of 6 GB or less. On one with resizable BAR the arenas are VRAM: VMA puts a host-visible buffer the GPU
         // reads (STORAGE: the ASTC decoder) in DEVICE_LOCAL | HOST_VISIBLE. The RTX 4050 Laptop held 4 idle ones, 256 MB of 5.7 GB, through
-        // all of Kokiri gameplay, which stages ~nothing. A scene change makes the ones it needs again. RX_VK_STAGING_KEEP_MB=256: as before)
+        // all of the first forest gameplay, which stages ~nothing. A scene change makes the ones it needs again. RX_VK_STAGING_KEEP_MB=256: as before)
         static const uint64_t keep = []() -> uint64_t {
             if (const char* e = getenv("RX_VK_STAGING_KEEP_MB")) return (uint64_t)atoi(e) << 20;
             uint64_t used = 0, allowed = 0;
@@ -6597,7 +6803,7 @@ void texture_frame(uint64_t completed) {
                                                                     : std::chrono::steady_clock::time_point{};
         for (auto it = arenas.begin(); it != arenas.end();) {
             const bool idle = it->value <= completed && it->value != rec_value;
-            // (and one nothing has staged into for 30 s, or 5 s while Linux memory pressure is on: Kokiri Forest's gameplay stages
+            // (and one nothing has staged into for 30 s, or 5 s while Linux memory pressure is on: the first forest's gameplay stages
             // next to nothing, and the 64 MB it kept are VRAM behind the BAR. A load makes one again. RX_VK_STAGING_IDLE_S=<n>:
             // that long, 0: kept)
             static const int64_t idle_s = getenv("RX_VK_STAGING_IDLE_S") ? atoll(getenv("RX_VK_STAGING_IDLE_S")) : 30;
@@ -6635,7 +6841,7 @@ void texture_frame(uint64_t completed) {
         }
 #if defined(__linux__) && defined(__GLIBC__)
         // (glibc's heap: what its arenas hold free. The shader translation and the loads' decoding leave their garbage spread through
-        // the threads' arenas (26 of them, 1.2 GB resident in Kokiri Forest, the heap's growth in a scene change never going back),
+        // the threads' arenas (26 of them, 1.2 GB resident in the first forest, the heap's growth in a scene change never going back),
         // and a free chunk's pages are the process's till malloc_trim gives them to the system. Asked on a worker, when 192 MB or
         // more are free (64 MB while Linux memory pressure is on): RX_VK_MALLOC_TRIM_MB=<n>: that many, 0: never; the "vk: malloc:"
         // line says what the arenas hold)
@@ -6779,7 +6985,7 @@ void texture_frame(uint64_t completed) {
             if (system_ram == 0) system_ram = 8ull << 30;  // 8 GB fallback
 
             // Reserve memory for non-texture usage:
-            // - Game's own allocations (~10 GB for NS2 games)
+            // - Game's own allocations (~10 GB for console games)
             // - Render targets, buffers, pipelines (~3-4 GB)
             // - OS and other apps (~2-4 GB)
             // - Driver overhead
@@ -6863,7 +7069,7 @@ void texture_frame(uint64_t completed) {
     uint64_t rule_budget = budget;
     // (longshot, RX_VK_COMPACT) and the count is held at RX_VK_COMPACT_PCT% of the allowance (85; 50 to 90), as it will be once a
     // run has given the textures' free space back: within ~0.8 GB of what the driver allows the GPU's frame went from ~10 ms
-    // to 13-20 ms with the shadows in place, the driver itself short. At 85 a five-minute walk across Hyrule Field at DLAA
+    // to 13-20 ms with the shadows in place, the driver itself short. At 85 a five-minute walk across the open field at DLAA
     // 2560 x 1440 had 11-12 frames over 33 ms against 34-49 uncompacted, and a 1% low of 37 fps against 26-29
     if (compact_on() && known && !by_blocks) {
         static const uint64_t pct = getenv("RX_VK_COMPACT_PCT") ? (uint64_t)std::clamp(atoi(getenv("RX_VK_COMPACT_PCT")), 50, 90) : 85;
@@ -6904,7 +7110,7 @@ void texture_frame(uint64_t completed) {
     }
 #ifdef __PROSPERO__
     // (PS5) the game's pages come from the same pool as the textures: with less than the reserve free, every texture unused
-    // for a second goes, not only what is over the renderer's own share. Leaving Hyrule Castle Town the town's 1.25 GB of
+    // for a second goes, not only what is over the renderer's own share. Leaving the town the town's 1.25 GB of
     // textures waited their turn under a loading screen while the game's next page found no memory
     static std::atomic<uint64_t> ps5_shed_frames{0};
     if (hos_ps5_direct_room() < ps5_tex_reserve()) {
@@ -6935,7 +7141,7 @@ void texture_frame(uint64_t completed) {
     refusals_seen = refusals;
     // (longshot) and Windows' commit limit (RAM plus the page file): every VRAM block is charged to the process's commit, as the
     // guest's memory is. A run on an RTX 4060 Ti held private commit at the VRAM blocks plus ~21 GB the whole way (19.3 GB at the
-    // start, 35.4 GB in Hyrule Field with 13.3 GB of blocks); a 16 GB PC with a fixed 32 GB page file reached its 47.9 GB limit at
+    // start, 35.4 GB in the open field with 13.3 GB of blocks); a 16 GB PC with a fixed 32 GB page file reached its 47.9 GB limit at
     // 33.9 GB of its own, a guest commit failed while an area loaded, and the game's next write there crashed it. Below the reserve
     // the shortfall comes off the textures' budget, as the driver's limit's excess does above; the eviction and the compaction
     // then give blocks back. RX_VK_COMMIT_RESERVE_MB=<MB> (default 2560; 0: off)
@@ -7126,10 +7332,10 @@ void texture_frame(uint64_t completed) {
     static const bool no_evict = env_on("RX_VK_NO_EVICT");   // (an experiment: nothing evicted)
     // (longshot) under the budget, every 600 presents: the render targets drawn over since (below), unused for 120
     const bool sweep = total_bytes <= budget;
-    // (longshot-amd) and every 60 presents for the render targets drawn over by one at another start (below): OoT makes a frame's
+    // (longshot-amd) and every 60 presents for the render targets drawn over by one at another start (below): the game makes a frame's
     // transient targets (768 x 432 RGBA16F, 1536 x 864) in a scratch heap whose offsets shift with what came before them in the
     // frame, so turning the camera made new ones each frame ~1.2 MB from the last, each a new image. Left for the 600-present
-    // sweep or the budget, ~200 dead ones (1.2 GB) filled an 8 GB card's VRAM in Hyrule Field, the driver paged it out and the
+    // sweep or the budget, ~200 dead ones (1.2 GB) filled an 8 GB card's VRAM in the open field, the driver paged it out and the
     // GPU's frame went from 15 to 35 ms. RX_VK_DEAD_TARGETS=0: as before
     static const bool dead_targets = dead_targets_on();
     // (longshot) every present (RX_VK_DEAD_EVERY; 10 before, 60 before that): the target pool gets the dead ones as the game makes
@@ -7222,6 +7428,14 @@ void texture_frame(uint64_t completed) {
 #else
     const bool zp_now = false, zp_full_now = false, be_now = false, zp4_now = false;
 #endif
+    // (2026-12-23, TURBO10) Within the budget, with room and no load behind it, the whole pass (every texture ordered: 0.8 ms of the replay's thread in the one
+    // present of ten that runs it) lets go of what was drawn or written over and left alone for 120 presents: every sixtieth present does. The presents between let
+    // go of the frame's own dead targets as the ones between the passes do. RX_VK_SWEEP_EVERY: presents (60; 10: at every pass, as before)
+    static const uint64_t whole_every = getenv("RX_VK_SWEEP_EVERY") ? (uint64_t)std::clamp(atoi(getenv("RX_VK_SWEEP_EVERY")), 1, 600) : turbo::on() ? 60 : 10;
+    if (!no_evict && sweep && dead_targets && !zp_now && !zp_full_now && !be_now && !zp4_now && frame_no % whole_every) {
+        dead_targets_sweep(completed);
+        return;
+    }
     if (no_evict || (sweep && !zp_now && !zp_full_now && !be_now && !zp4_now && frame_no % (dead_targets ? dead_every : 600))) return;
     std::vector<std::pair<uint64_t, Texture*>> order;
     order.reserve(textures.size());
@@ -7248,14 +7462,14 @@ void texture_frame(uint64_t completed) {
     std::unordered_set<Texture*> gone;
     // (over the budget, what goes has gone unused for RX_VK_EVICT_MIN_UNUSED frames, 60 by default; it was 8. On an
     // 8 GB laptop card the VRAM sits at the driver's limit, the budget shrinks and this runs every 10 frames: with 8,
-    // ~300 textures in a few minutes of Kokiri Forest were evicted and made again, all of them within 60 frames (200
+    // ~300 textures in a few minutes of the first forest were evicted and made again, all of them within 60 frames (200
     // within 10), uploaded and decoded again each time; and a 260 x 260 one the GPU renders and the game samples every
     // 40 frames came back empty each time (22 times; the lit ground black for a frame, a tiled pattern over the ground).
     // With 60: 2. The textures that are really done with still go, 52 frames later)
     static const uint64_t min_unused =
         getenv("RX_VK_EVICT_MIN_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_EVICT_MIN_UNUSED"))) : 60;
     // (longshot) a render target another image has since been drawn over (same storage, another size or format:
-    // OoT's dynamic resolution makes a new set at each size in the same pool memory) holds nothing any more: it
+    // the game's dynamic resolution makes a new set at each size in the same pool memory) holds nothing any more: it
     // goes like any other. Kept, they were 3.6 GB of 4.5 GB rendered, VRAM near the driver's limit, and the
     // driver's paging made submissions of seconds (5-9 fps for a minute)
     const auto drawn_over = [&](const Texture* tex) {
@@ -7286,13 +7500,13 @@ void texture_frame(uint64_t completed) {
         return false;
     };
     // (the transient targets: a frame's own, not sampled again, their storage drawn over by another since. 16 frames left
-    // ~500 MB of them in Hyrule Castle Town's market at 20 fps (59 768 x 432 RGBA16F, 135 384 x 384, 41 1536 x 864 at a
+    // ~500 MB of them in the town's market at 20 fps (59 768 x 432 RGBA16F, 135 384 x 384, 41 1536 x 864 at a
     // time), VRAM at the driver's limit; the GPU's own use is checked below (last_value). RX_VK_DEAD_MIN_UNUSED=<frames>, 1 (3
     // before: with the GPU's own wait on top, a dead target came back to the pool four or five frames late, and the game had made
     // a new one of its shape every frame meanwhile; 80 % of the images made new had last frame's one of their shape alive and unused)
     static const uint64_t dead_min_unused = dead_min_unused_presents();
     // (longshot) a small texture the GPU drew in one frame that the game has finalized, with nothing drawn over its storage
-    // since: the game may make a texture over that storage again and sample it without drawing it. OoT's terrain does that with its
+    // since: the game may make a texture over that storage again and sample it without drawing it. The game's terrain does that with its
     // tiles' 260 x 260 RG8 normal maps: drawn when a chunk comes in, finalized when it goes out of range, made again and sampled as
     // they are when it comes back. On the console the texels are still in that memory; here they were only in the image, and one
     // evicted came back empty (made again over storage the GPU rendered, not uploaded): streaks over the ground in square patches
@@ -7361,7 +7575,7 @@ void texture_frame(uint64_t completed) {
              (unsigned long long)(finalized_kept >> 10), n ? line : "");
     }
     // (2026-11-23, K1: the 180-degree turn's hitch) over the budget a texture unused for 60 presents (2 s at 30 fps) went: the
-    // budget is 1280 MB and the textures the last 8 presents drew were 1000-1500 MB in the field, Kokiri and the town, so what
+    // budget is 1280 MB and the textures the last 8 presents drew were 1000-1500 MB in the field, the first forest and the town, so what
     // was behind the camera went and turning back made it again (21726 budget retirements in a 20-minute run, newlogs1.log;
     // the frames after: "texture lookups" 20-130 ms, then a slot wait of 20-200 ms for the GPU's decodes). On the PS5, while
     // the console has more than RX_VK_EVICT_KEEP_ROOM_MB free (default: the textures' reserve + 512 MB = 1536), one has to go
@@ -7535,7 +7749,7 @@ void texture_frame(uint64_t completed) {
         if (!overwritten && tex->gpu_written && !tex->released && !evict_rendered && baked) continue;
         // (a texture the GPU drew that still holds the game's content goes into the game's memory first: made again later, it is
         // uploaded from there with what the GPU drew. Evicted without it, it came back empty or stale: a terrain chunk dark, a
-        // tiled pattern over the Deku Tree's planks and Hyrule Field's path, with a 16 GB card's textures at the 6 GB budget
+        // tiled pattern over the tree dungeon's planks and the open field's path, with a 16 GB card's textures at the 6 GB budget
         // (issue 386). RX_VK_EVICT_NO_FLUSH=1: not written back, as before)
         static const bool no_flush = env_on("RX_VK_EVICT_NO_FLUSH");
         if (th1_cap && !by_hold && !overwritten && !obsolete) {   // (TH1: a live one, past the pass's cap, waits for the next pass)
@@ -7594,7 +7808,7 @@ void texture_frame(uint64_t completed) {
             if (frame_no - last < be_age) { if (use_sieve) continue; break; }
             if (tex->gpu_written || tex->released || tex->last_value > completed || chosen.count(tex)) continue;
             // (2026-12-16, BIGTEX1: not the world's material array, 1365x1365 of 90 layers, 214 MB, over a room that does not draw it. Made
-            // again at the next door it held one frame for 280 ms: all three of the Forest Temple's freezes in test8. It goes once less
+            // again at the next door it held one frame for 280 ms: all three of the forest dungeon's freezes in test8. It goes once less
             // than the reserve is free, or after a minute unused; at an area load as before)
             if (tex->bytes >= (96ull << 20) && be_room >= ps5_tex_reserve() && frame_no - last < 3600) continue;
             evict.push_back({tex, false, false, false});
@@ -7666,14 +7880,14 @@ void texture_frame(uint64_t completed) {
     // quarter is free (ps5_tex_reserve): the most recently used first, two every ten presents. Not one the game has finalized
     // (its memory may hold something else by now), one the GPU wrote, or one recorded work may still read
     // (2026-11-26, RS1) RX_VK_RESTORE_ROOM_MB=<MB> (default the reserve and a quarter: 1280) and RX_VK_RESTORE_N=<n> (2): where and
-    // how fast. Kokiri after a load dip (40.log: 591 MB free, 400 textures made at 128 texels, the rocks) stayed under 1280 for the
+    // how fast. The first forest after a load dip (40.log: 591 MB free, 400 textures made at 128 texels, the rocks) stayed under 1280 for the
     // rest of the session, so none came back. A texture is made at its own size again only above the reserve (1024), so the line
     // must stay over it; 1152 with 4 at a time brings them back once the dip is over
     static const uint64_t restore_room = getenv("RX_VK_RESTORE_ROOM_MB")
         ? std::max<uint64_t>((uint64_t)std::max(0, atoi(getenv("RX_VK_RESTORE_ROOM_MB"))) << 20, ps5_tex_reserve() + (64ull << 20))
         : ps5_tex_reserve() + (turn_keep() ? 48ull << 20 : ps5_tex_reserve() / 4);
-    // (2026-12-17, SMALLBACK1: 960 MB until now. In test23.log's last Hyrule Field free memory sat at 630-917 MB for three minutes, 1043
-    // once: what the area's entry (469 MB) made at 32 and 128 texels stayed so, the ground under Link among it, 1,600 more were made small
+    // (2026-12-17, SMALLBACK1: 960 MB until now. In test23.log's last open field free memory sat at 630-917 MB for three minutes, 1043
+    // once: what the area's entry (469 MB) made at 32 and 128 texels stayed so, the ground under the hero among it, 1,600 more were made small
     // and half came back. Now a texture on screen comes back from the reserve + 48 MB on, and what was not looked at lately makes room for
     // it (BE1b lets go up to the reserve + 128). Those off screen still wait for 960, or for RX_VK_RESTORE_ROOM_MB where that is set:
     // 832 in the usual longshot_env.txt, where this had raised theirs to 960 and changed nothing on screen)
@@ -7694,7 +7908,7 @@ void texture_frame(uint64_t completed) {
     static const uint64_t tp_calm = getenv("RX_VK_TEX_FIRST_SMALL_CALM") ? (uint64_t)std::max(0, atoi(getenv("RX_VK_TEX_FIRST_SMALL_CALM"))) : 3;
     const bool tp_settled = texture_frame_no() >= tp_last_small.load(std::memory_order_relaxed) + tp_calm;
     // (2026-11-30, FT1) The calm never came while walking through a town: 15.log, 500 textures made at 256 texels first and 7-10
-    // of them made again at their own size, so the floor and the walls under Link stayed at a quarter or less of their size
+    // of them made again at their own size, so the floor and the walls under the hero stayed at a quarter or less of their size
     // ("low-res floor textures even at full size"). RX_VK_TEX_FIRST_SMALL_PATIENCE=<presents> (opt-in; 30 suggested): a texture on
     // screen that was made small at least that many presents ago comes back at its own size even while new ones are still being
     // made small, at most RX_VK_TEX_FIRST_SMALL_BACK_MB a pass as before, and only with more than the reserve free (the memory
@@ -7815,7 +8029,7 @@ void texture_frame(uint64_t completed) {
     }
     {   // (longshot) nor one whose storage another image was drawn into after its own last drawing (evict_reason.h's
         // write_back_stale): its write-back puts old texels over memory that is the other image's now, and marks those pages
-        // written. OoT draws its HUD's labels inside the storage of a 1920 x 1080 target it has stopped using; that target's
+        // written. The game draws its HUD's labels inside the storage of a 1920 x 1080 target it has stopped using; that target's
         // eviction, ~600 frames later at a 6 GB budget, made the finalized labels upload from memory that never held their
         // texels: the d-pad and item prompts as noise until the pause menu redrew them
         std::vector<const Texture*> ts;
@@ -7953,6 +8167,7 @@ void texture_released(const nvn_tex* t) {
     reuse_released(t);
 }
 
+int64_t texture_upload_ns() { return all_upload_ns.load(std::memory_order_relaxed); }   // (TURBO8, FL1)
 uint64_t texture_made() {
     return st_made;
 }
@@ -7984,7 +8199,7 @@ bool texels_fit(const nvn_tex* t, const NVNcopyRegion* r, uint64_t row, uint64_t
            !__builtin_add_overflow(n, w * bpb, &n) && n <= avail;
 }
 
-/// ReadTexels / WriteTexels: the CPU's copy of a region in guest memory (block linear, the NS2 GOB swizzle).
+/// ReadTexels / WriteTexels: the CPU's copy of a region in guest memory (block linear, the console GOB swizzle).
 /// A write also stamps the pages, so the image is uploaded again; a texture the GPU wrote is read from guest memory
 /// as it is (its newest texels are in the image: not yet read back).
 void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* data,

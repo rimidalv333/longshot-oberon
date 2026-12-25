@@ -4,7 +4,7 @@
 // an in-between frame at time t. Where the two frames agree the pixel stands still: their plain blend, so that nothing
 // static (the HUD, a wall) is ever moved and flat haze, whose blocks match anywhere, does not swim. Elsewhere each pixel
 // takes the last frame back along t of its motion and the new frame forward along 1 - t; only when those two agree: a
-// vector that is wrong for this pixel (Link's edge against the bright haze, what the block did not hold) brought in
+// vector that is wrong for this pixel (the hero's edge against the bright haze, what the block did not hold) brought in
 // unrelated light, seen as white flashes and flicker between the game's frames, so there too it is the plain blend.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D fa;

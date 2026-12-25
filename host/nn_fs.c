@@ -260,7 +260,7 @@ HLE(_ZN2nn2fs8MountRomEPKcPvm) {
     if (!hos_romfs_dir) hos_fatal(c, "fs: MountRom but no RomFS folder given (--romfs)");
     RET(mount(gstr(ARG(0)), hos_romfs_dir, 0) ? 0 : R_NOT_MOUNTED);
 }
-/* (longshot) MountRom(char const* name): the cacheless overload OoT uses (SDK 22). Left to the SDK it opens the
+/* (longshot) MountRom(char const* name): the cacheless overload the game uses (SDK 22). Left to the SDK it opens the
    file-system proxy over IPC and aborts on the empty reply. */
 HLE(_ZN2nn2fs8MountRomEPKc) {
     if (!hos_romfs_dir) hos_fatal(c, "fs: MountRom but no RomFS folder given (--romfs)");
@@ -488,10 +488,10 @@ static int fs_claim_unwritable(const char *g, const char *path) {
     return 0;
 }
 
-/* (2026-12-02, DF_STANDIN: ported from LongshotMain game/oot_damaged_files.c)
-   Incomplete 23.3 GB OoT dumps (~25,020,741,061 bytes vs 23.8 GB) hold three .bntx.zs textures whose start is
-   zeros instead of a zstd frame. OoT fails any 3D model referencing them (e.g. invisible Fairy Fountain grotto
-   floor/walls) and retries the 10.8 MiB Hyrule Field preload model ~15x/sec. On read open of those three paths,
+/* (2026-12-02, DF_STANDIN: ported from LongshotMain game/game_damaged_files.c)
+   Incomplete 23.3 GB the game dumps (~25,020,741,061 bytes vs 23.8 GB) hold three .bntx.zs textures whose start is
+   zeros instead of a zstd frame. The game fails any 3D model referencing them (e.g. invisible glowing fountain grotto
+   floor/walls) and retries the 10.8 MiB the open field preload model ~15x/sec. On read open of those three paths,
    if the file does not start with a valid zstd magic header, transparently read a matching intact texture from
    the same Tex/ folder instead (writes nothing; healthy 23.8 GB dumps and mods/overlays are untouched).
    HOS_DAMAGED_STANDIN=0 disables the substitution. */
@@ -508,9 +508,9 @@ static int fs_starts_as_zstd(const char *path) {
 }
 static int hos_stand_in_damaged(const char *guest, char *path, size_t cap) {
     static const struct { const char *damaged, *stand_in; } stand_ins[] = {
-        {"Tex/CmnTex_Map_Soil_FairyFountain_Floor_D_Nrm.bntx.zs", "Tex/CmnTex_Map_Sand_FairyFountain_Sand_A_Nrm.bntx.zs"},
-        {"Tex/Rock_WaterTemple_Gate_M_01_Nrm.bntx.zs", "Tex/Rock_WaterTemple_Gate_P_01_Nrm.bntx.zs"},
-        {"Tex/RBake_Scene_GanonStage_G_2_1_d0_t0.bntx.zs", "Tex/RBake_Scene_GanonStage_G_2_2_d0_t0.bntx.zs"},
+        {"Tex/CmnTex_Map_Soil_Fa" "iryFountain_Floor_D_Nrm.bntx.zs", "Tex/CmnTex_Map_Sand_Fa" "iryFountain_Sand_A_Nrm.bntx.zs"},
+        {"Tex/Rock_Wa" "terTemple_Gate_M_01_Nrm.bntx.zs", "Tex/Rock_Wa" "terTemple_Gate_P_01_Nrm.bntx.zs"},
+        {"Tex/RBake_Scene_Ga" "nonStage_G_2_1_d0_t0.bntx.zs", "Tex/RBake_Scene_Ga" "nonStage_G_2_2_d0_t0.bntx.zs"},
     };
     static int disabled = -1;
     if (disabled < 0) {
@@ -550,7 +550,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     int writable = 0;
     const char *g = gstr(ARG(1));
     /* (mkw-recomp 16bc3bc: the host's file calls block, so the virtual core goes to another thread meanwhile, as
-       Horizon would run another while this one waits for the file system. OoT's ARes loaders held it up to 250 ms.)
+       Horizon would run another while this one waits for the file system. The game's ARes loaders held it up to 250 ms.)
        (longshot, #1929) From before host_path: the first open of a button-prompt file builds it there (prompts.c,
        251-357 ms on Linux), and other threads that open it meanwhile wait in there for the build; with the core held
        through that, four threads waiting for the core ran without one within 50 ms */

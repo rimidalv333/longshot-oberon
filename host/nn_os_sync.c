@@ -18,17 +18,26 @@
 enum { K_MUTEX = 1, K_COND, K_EVENT, K_SEMA, K_QUEUE, K_RWLOCK, K_MULTIWAIT, K_HOLDER, K_TIMER };
 
 typedef struct Obj {
+    /* (2026-12-23, TURBO10 / MX2) the console's first 64 bytes, one cache line (obj_make): all that a lock and an unlock of a mutex, or an event's look and signal, need */
     uint64_t key;
     int kind;
-    uint32_t ix;   /* (mutex: its place in mx_objs once numbered, 0: none: obj_mutex_ix. Kept when the object is reused) */
+    uint32_t ix;   /* (its number, for good: obj_at. 0: none) */
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
+    uint32_t next_line;   /* (MX2: the guest's cache line of the mutex next_ix; a guess and nothing else: not cleared with the rest) */
     /* mutex / rwlock */
-    HosThread *owner;
-    int count, readers;
+    HosThread *owner;   /* (from here on cleared when the object is used again) */
+    int count;
     int mwait;   /* mutex or event: threads asleep on it (or about to be): unlock wakes only then */
+    /* (EvilO) Horizon's handoff: mutex: condition variable waiters a signal has woken that the mutex is owed to;
+       condvar: its waiters, those a signal has given the mutex to and not yet out, the mutex they wait with
+       (cv_mixed: waiters with more than one: no handoff) */
+    int reserved;
     /* event / timer */
     int signaled, autoclear;
+    uint32_t next_ix;     /* (MX2: the mutex the same thread locked after this one last time) */
+    /* (the line's end) */
+    int readers;
     int64_t due_ns, period_ns;
     /* semaphore */
     int sem, sem_max;
@@ -37,10 +46,6 @@ typedef struct Obj {
     int qcap, qhead, qlen;
     /* condvar */
     uint64_t gen;
-    /* (EvilOOT) Horizon's handoff: mutex: condition variable waiters a signal has woken that the mutex is owed to;
-       condvar: its waiters, those a signal has given the mutex to and not yet out, the mutex they wait with
-       (cv_mixed: waiters with more than one: no handoff) */
-    int reserved;
     int cv_waiting, cv_in, cv_owed, cv_mixed;   /* (cv_waiting: counted before cv->lk, read by Signal without it; cv_in: under cv->lk) */
     struct Obj *cv_mutex, *cv_owed_mutex[8];
     /* multi-wait holder: its event; multi-wait: linked holders */
@@ -52,6 +57,41 @@ typedef struct Obj {
     int64_t sig_ns;      /* (HOS_WAKE_LAT: when it was last signaled / sent to) */
     struct Obj *spare;   /* (on the spare list: see spares) */
 } Obj;
+#ifdef __PROSPERO__
+_Static_assert(offsetof(Obj, readers) == 64, "a mutex's words are one cache line (MX2)");
+#endif
+/* (2026-12-23, TURBO10 / MX2) The objects lie in blocks of 1,024, each on a cache line of its own, and are numbered in the order they are made: a number is an address.
+   A mutex locked was found through three misses one behind the other (the game's mutex, a table of 2 MB by the index in it, the object) and two more in the object, whose
+   words lay on two or three lines: ~200 ns for each of the ~900 locks an actor thread makes in a frame, 0.19 ms of its 5.5 (turbo9's samples). Two are left, the game's
+   mutex and the object's line. The objects are never given back (spares). Past the last block (1,048,576 objects) one is made by itself, without a number: found by the table */
+#define OBJ_STRIDE ((sizeof(Obj) + 63) & ~(size_t)63)
+#define OBJ_BLOCK_BITS 10
+#define OBJ_BLOCKS 1024u
+static uint8_t *obj_blocks[OBJ_BLOCKS];
+static uint32_t obj_made;   /* (table_lock held) */
+static inline Obj *obj_at(uint32_t ix) {   /* (NULL: no such number yet, 0 among them) */
+    const uint32_t i = ix - 1u;
+    if (i >= OBJ_BLOCKS << OBJ_BLOCK_BITS) return NULL;
+    uint8_t *b = __atomic_load_n(&obj_blocks[i >> OBJ_BLOCK_BITS], __ATOMIC_ACQUIRE);
+    return b ? (Obj *)(void *)(b + (size_t)(i & ((1u << OBJ_BLOCK_BITS) - 1)) * OBJ_STRIDE) : NULL;
+}
+static Obj *obj_make(void) {   /* (table_lock held) all zero but its number */
+    const uint32_t i = obj_made;
+    if (i < OBJ_BLOCKS << OBJ_BLOCK_BITS) {
+        uint8_t **b = &obj_blocks[i >> OBJ_BLOCK_BITS];
+        if (!*b) {
+            uint8_t *raw = (uint8_t *)calloc(1, (OBJ_STRIDE << OBJ_BLOCK_BITS) + 64);
+            if (raw) __atomic_store_n(b, (uint8_t *)(((uintptr_t)raw + 63) & ~(uintptr_t)63), __ATOMIC_RELEASE);
+        }
+        Obj *o = obj_at(i + 1);
+        if (o) {
+            obj_made = i + 1;
+            __atomic_store_n(&o->ix, i + 1, __ATOMIC_RELAXED);
+            return o;
+        }
+    }
+    return (Obj *)calloc(1, sizeof(Obj));
+}
 
 static int wake_lat_on(void);   /* (HOS_WAKE_LAT, below) */
 
@@ -66,7 +106,7 @@ typedef struct Table {   /* (the slots, then the keys: cap of each) */
 } Table;
 static uint64_t *table_keys_of(const Table *t) { return (uint64_t *)(void *)(t->slot + t->cap); }
 /* (relink, 0.7.9.2) and after the keys, a byte a slot: its object live (1) or a tombstone (0), kept under table_lock wherever an
-   object in the table changes kind (alive_set). The rehash and the locked probes read it instead of each object: OoT holds
+   object in the table changes kind (alive_set). The rehash and the locked probes read it instead of each object: the game holds
    ~130 000 live objects from its start and ~8 000 more each area it loads (lv02), scattered over the heap, and the rehash that
    visited every one held the lock 106 ms at 524 288 slots, every game thread's next new object waiting behind it */
 static uint8_t *table_alive_of(const Table *t) { return (uint8_t *)(void *)(table_keys_of(t) + t->cap); }
@@ -239,24 +279,11 @@ static Obj *obj(uint64_t key, int kind) {
    + 8, the SDK's nesting-count word, unused here (the count is Obj::count). Checked against Obj::key and Obj::kind, as the
    per-thread caches check theirs (a finalized object is kind 0: alive_set), so a copied, zeroed or reused mutex falls back to
    obj_nockpt and is numbered again. Only for obj's nn::os calls: obj_nockpt, used under host locks, stays as it was.
-   Measured by ProsperoHookshot on a base PS5 (2026-11-21, Hyrule Field, the index off and on twice for 58 s each): the
+   Measured by ProsperoHookshot on a base PS5 (2026-11-21, the open field, the index off and on twice for 58 s each): the
    lookups 1.3 ms a frame of the frame's path without it and 0.14 ms with it (thousands of mutexes over six job threads: the
-   per-thread cache answered about half). Here: 1 << 18 slots, 2 MB from the heap at the first lock (Plus: 1 << 20, 8 MB);
-   past them a mutex is looked up as before. */
+   per-thread cache answered about half). (2026-12-23, TURBO10 / MX2: the index is the object's number, obj_at: no table of its own) */
 #define MX_IX_OFFSET 8
-#define MX_IX_CAP (1u << 18)
-/* (made at the first look with the index on, not static: the executable's .bss is near its ceiling,
-   !READFIRST_LIMITS_REACHED.md) */
-static Obj **mx_objs;
-static volatile long mx_next = 1;
 static volatile int mx_ix_state = -1;   /* (-1: not read yet) */
-static int mx_ix_table(void) {   /* (the index's table, made once; 0: none, the index stays off) */
-    if (__atomic_load_n(&mx_objs, __ATOMIC_ACQUIRE)) return 1;
-    Obj **table = (Obj **)calloc(MX_IX_CAP, sizeof *table), **none = NULL;
-    if (!table) return 0;
-    if (!__atomic_compare_exchange_n(&mx_objs, &none, table, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) free(table);
-    return 1;
-}
 static int mx_ix_wanted(void) {
 #ifdef __PROSPERO__
     return !getenv("HOS_MUTEX_IX") || env_on("HOS_MUTEX_IX");   /* (unset: on; 0, off, false, no: off) */
@@ -267,49 +294,50 @@ static int mx_ix_wanted(void) {
 static int mx_ix_on(void) {
     int on = __atomic_load_n(&mx_ix_state, __ATOMIC_ACQUIRE);
     if (on >= 0) return on;
-    on = mx_ix_wanted() && mx_ix_table();   /* (no table: off, as without the switch) */
+    on = mx_ix_wanted();
     __atomic_store_n(&mx_ix_state, on, __ATOMIC_RELEASE);
-    hos_log("nn::os: mutexes found by an index in the game's mutex (HOS_MUTEX_IX): %s", on ? "on, 2 MB" : "off");
+    hos_log("nn::os: mutexes found by an index in the game's mutex (HOS_MUTEX_IX): %s", on ? "on" : "off");
     return on;
 }
 static Obj *obj_mutex_ix(uint64_t key) {
-    const int kind = K_MUTEX;
     uint32_t *at = (uint32_t *)GP(key + MX_IX_OFFSET);
-    const uint32_t ix = __atomic_load_n(at, __ATOMIC_RELAXED);
-    if (ix && ix < MX_IX_CAP) {
-        Obj *o = __atomic_load_n(&mx_objs[ix], __ATOMIC_ACQUIRE);
-        if (o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key && __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == K_MUTEX)
-            return o;
-    }
-    Obj *o = obj_nockpt(key, kind);
-    uint32_t mine = __atomic_load_n(&o->ix, __ATOMIC_RELAXED);
-    if (!mine && __atomic_load_n(&mx_next, __ATOMIC_RELAXED) < (long)MX_IX_CAP) {
-        const long n = __sync_fetch_and_add(&mx_next, 1);
-        if (n < (long)MX_IX_CAP) {
-            uint32_t none = 0;
-            if (__atomic_compare_exchange_n(&o->ix, &none, (uint32_t)n, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-                __atomic_store_n(&mx_objs[n], o, __ATOMIC_RELEASE);
-                mine = (uint32_t)n;
-            } else {
-                mine = none;   /* (another thread numbered it first: its number) */
-            }
-        } else {
-            static int said;
-            if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
-                hos_log("nn::os: the mutex index is full (%u): later mutexes are looked up as before", MX_IX_CAP);
-        }
-    }
-    if (mine && __atomic_load_n(&mx_objs[mine], __ATOMIC_RELAXED) == o &&
-        __atomic_load_n(at, __ATOMIC_RELAXED) != mine)
-        __atomic_store_n(at, mine, __ATOMIC_RELAXED);
+    Obj *o = obj_at(__atomic_load_n(at, __ATOMIC_RELAXED));
+    if (o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key && __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == K_MUTEX) return o;
+    o = obj_nockpt(key, K_MUTEX);
+    const uint32_t mine = __atomic_load_n(&o->ix, __ATOMIC_RELAXED);
+    if (mine && __atomic_load_n(at, __ATOMIC_RELAXED) != mine) __atomic_store_n(at, mine, __ATOMIC_RELAXED);
     return o;
+}
+/* (2026-12-23, TURBO10 / MX2) A thread that has locked m: the mutex it locked after m last time is fetched now, its object and the game's own line of it. An actor's update
+   locks the same mutexes in the same order frame after frame, some 6 us apart, each in memory nobody has touched since the frame before. Who follows whom stands in the
+   object itself (written only when it changes); a guess that is wrong fetches two lines nobody reads. HOS_MUTEX_AHEAD=0: nothing fetched */
+static _Thread_local Obj *mx_last;
+static inline void mx_follow(Obj *m) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("HOS_MUTEX_AHEAD");
+        v = !(e && env_value_off(e)) && mx_ix_on();
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    Obj *const l = mx_last;
+    if (!v || l == m) return;
+    mx_last = m;
+    if (l && __atomic_load_n(&l->next_ix, __ATOMIC_RELAXED) != m->ix) {
+        __atomic_store_n(&l->next_line, (uint32_t)((m->key + MX_IX_OFFSET) >> 6), __ATOMIC_RELAXED);
+        __atomic_store_n(&l->next_ix, m->ix, __ATOMIC_RELAXED);
+    }
+    const Obj *n = obj_at(__atomic_load_n(&m->next_ix, __ATOMIC_RELAXED));
+    if (!n) return;
+    __builtin_prefetch(n, 1, 3);
+    __builtin_prefetch(GP((uint64_t)__atomic_load_n(&m->next_line, __ATOMIC_RELAXED) << 6), 0, 3);
 }
 /* obj without the checkpoint, for lookups under a host lock: a checkpoint there can give the core up and wait for one
    while the lock is held, and a thread that holds a core can then block on that lock (wait_any's scan under mw_lock vs
    poke_multiwait: a stall until the 250 ms vcore escape) */
 /* (longshot) HOS_OBJ_CACHE=<entries> (16384 when unset): the per-thread cache with that many entries (256 to 65536,
    rounded up to a power of two), made on the heap at the thread's first lookup, instead of the fixed 1024; and a log
-   line every 10 s with its lookups and misses. OoT's f_80364080 (under the graphics front end's record pass,
+   line every 10 s with its lookups and misses. The game's f_80364080 (under the graphics front end's record pass,
    0x806602e0) searches a table whose every slot has its own mutex, locking and unlocking each slot it passes: a search
    over more slots than the cache holds misses at every step, and obj_lookup was ~80 % of that function's time on the
    main thread and 2 % of the main thread's samples in the Market (RTX 3090, 5900X). Four ways a set (a set is one
@@ -389,7 +417,7 @@ static void obj_cache_flush(void) {
     }
 }
 static Obj *obj_nockpt(uint64_t key, int kind) {
-    /* (longshot: 128 still missed: obj_lookup was the busiest leaf in dense Kokiri, 3.2% of all samples, 4.3% of the instants when one
+    /* (longshot: 128 still missed: obj_lookup was the busiest leaf in dense first forest, 3.2% of all samples, 4.3% of the instants when one
        thread alone ran; each actor has its own mutexes) */
     static _Thread_local struct { uint64_t key; Obj *o; } cache[1024];
     static int off = -1, entries = -1;
@@ -440,7 +468,7 @@ static Obj *obj_lookup(uint64_t key, int kind) {
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
             __atomic_store_n(&o->kind, 0, __ATOMIC_RELAXED);
         } else {
-            o = (Obj *)calloc(1, sizeof *o);
+            o = obj_make();
         }
         InitializeSRWLock(&o->lk);
         InitializeConditionVariable(&o->cv);
@@ -483,7 +511,7 @@ static CONDITION_VARIABLE mw_cv = CONDITION_VARIABLE_INIT;
 static volatile LONG mw_waiting;
 /* The guest addresses linked holders watch (events, timers, semaphores, queues), each with how many holders watch it.
    Kept by address under mw_lock, not on the Obj: objects are re-initialized and their memory reused by address (fresh,
-   the tombstone path in obj_lookup) while holders still link them, and Link/Unlink never look the target up. */
+   the tombstone path in obj_lookup) while holders still link them, and Attach/Detach never look the target up. */
 typedef struct { uint64_t key; int n; } MwWatched;
 static MwWatched *mw_watched;
 static int mw_nwatched, mw_capwatched;
@@ -521,9 +549,9 @@ static void mw_watch_remove_locked(uint64_t key) {
     }
 }
 /* o: the object that changed. Only an object some holder links into a multi-wait can make a WaitAny ready, so the
-   others no longer wake every WaitAny: each event, semaphore or queue change anywhere woke them all, and OoT's three
+   others no longer wake every WaitAny: each event, semaphore or queue change anywhere woke them all, and the game's three
    nn.npln threads (offline: their own events never set) woke ~8,500 times a second each to sleep again, 57% of the game's
-   context switches. The check is under mw_lock, as Link and WaitAny's scan are: a link before it is seen here, one after
+   context switches. The check is under mw_lock, as the hero and WaitAny's scan are: a link before it is seen here, one after
    it is followed by a scan that sees the stored state. HOS_MW_WAKE=all: every change, as before */
 static void poke_multiwait(Obj *o) {
     static _Thread_local int all = -1;
@@ -598,7 +626,7 @@ static void spin_until_free(Obj *o) { (void)o; }
    a wake. No wake-up is lost: a sleeper raises mwait, then tries the CAS, under m->lk; an unlocker exchanges the owner,
    then reads mwait (both sequentially consistent): either it sees the sleeper and takes m->lk (held until the sleeper
    sleeps) to wake it, or the sleeper's CAS sees the mutex free. */
-/* (EvilOOT, 11-07) Horizon hands a mutex to its waiters: a condition variable's signal makes the woken thread one of
+/* (EvilO, 11-07) Horizon hands a mutex to its waiters: a condition variable's signal makes the woken thread one of
    the mutex's waiters in the kernel, and the unlock gives the mutex to it. Here any thread could take it first: the
    movie player's thread signalled its decoder to stop, unlocked, locked again before the decoder had the mutex, and
    joined it holding the mutex: a freeze after Load about one start in four. A signal now reserves the mutex for the
@@ -691,7 +719,7 @@ static void mutex_lock(Obj *m, uint64_t guest, uint64_t lr) {
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, m->key, lr);
     AcquireSRWLockExclusive(&m->lk);
     __atomic_add_fetch(&m->mwait, 1, __ATOMIC_SEQ_CST);
-    {   /* (EvilOOT, 11-07: a wait of over 10 s says who holds the mutex, once per wait: the freeze after Load) */
+    {   /* (EvilO, 11-07: a wait of over 10 s says who holds the mutex, once per wait: the freeze after Load) */
         int64_t told_at = hos_now_ns() + 10000000000ll;
         while (!mutex_take(m, self)) {
             hos_cv_sleep(&m->cv, &m->lk, 2000);
@@ -730,7 +758,7 @@ static int mutex_release_all(Obj *m) {
     return count;
 }
 
-/* (EvilOOT, 11-07) HOS_MUTEX_WATCH=<guest address>: every operation on that mutex, and the signals of the condition
+/* (EvilO, 11-07) HOS_MUTEX_WATCH=<guest address>: every operation on that mutex, and the signals of the condition
    variables waited on with it, logged with the thread and the caller (lr). The freeze after Load: MovieOperateThread
    holds 0x106a387d58 and joins VideoDecoderThread, which waits for it on its way out of a condition variable wait. */
 static uint64_t watch_mutex(void) {
@@ -767,6 +795,7 @@ HLE(_ZN2nn2os9LockMutexEPNS0_9MutexTypeE) {
     Obj *m = obj(ARG(0), K_MUTEX);
     if (watched(ARG(0))) watch_log("lock", ARG(0), 0, c, m);
     mutex_lock(m, ARG(0), c ? c->x[30] : 0);
+    mx_follow(m);
     if (watched(ARG(0))) watch_log("locked", ARG(0), 0, c, m);
 }
 HLE(_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE) {
@@ -794,7 +823,7 @@ static int sound_queue_lock_on(void) {
     }
     return on;
 }
-/* (longshot #3474) Adult Lost Woods sound-stop queue crash: f_833316a0 mutates the module's free list (+0x138),
+/* (longshot #3474) Adult forest maze sound-stop queue crash: f_833316a0 mutates the module's free list (+0x138),
    queue array (+0x130), and count (+0x128) without holding the module's nn::os::MutexType at module + 0x30,
    racing with f_83330fc0 (queue update). Lock module + 0x30 for the duration of f_833316a0 (recursive-safe).
    Returns 1 when locked (caller must call hos_guest_mutex_unlock(module + 0x30, lr)), 0 when bypassed.
@@ -831,7 +860,7 @@ HLE(_ZN2nn2os28IsMutexLockedByCurrentThreadEPKNS0_9MutexTypeE) {
 /* ---- condition variable ---------------------------------------------------------------------------------- */
 HLE(_ZN2nn2os27InitializeConditionVariableEPNS0_21ConditionVariableTypeE) { fresh(ARG(0), K_COND); }
 HLE(_ZN2nn2os25FinalizeConditionVariableEPNS0_21ConditionVariableTypeE) { drop(ARG(0)); }
-/* A signal with no waiter returns at once (~2,500 signals a frame in Hyrule: each took cv->lk and made a wake call, a
+/* A signal with no waiter returns at once (~2,500 signals a frame in the open field: each took cv->lk and made a wake call, a
    waiter there or not), as glibc's pthread_cond_signal does, and as Horizon's user mode does when the key reads 0. It
    skips only a signal the old one (which always took cv->lk) could equally have made before the wait began. A waiter
    counts itself in (cv_count_in, sequentially consistent) while it still holds the guest mutex, before it takes cv->lk
@@ -1216,7 +1245,7 @@ HLE(_ZN2nn2os24InitializeLightSemaphoreEPNS0_18LightSemaphoreTypeEii) { sema_ini
 HLE(_ZN2nn2os22FinalizeLightSemaphoreEPNS0_18LightSemaphoreTypeE) { drop(ARG(0)); }
 HLE(_ZN2nn2os21AcquireLightSemaphoreEPNS0_18LightSemaphoreTypeE) { sema_acquire(obj(ARG(0), K_SEMA)); }
 HLE(_ZN2nn2os21ReleaseLightSemaphoreEPNS0_18LightSemaphoreTypeE) { sema_release(obj(ARG(0), K_SEMA), 1); }
-/* (longshot) the count overload, which OoT imports: left to the guest SDK it would bypass the host's state */
+/* (longshot) the count overload, which the game imports: left to the guest SDK it would bypass the host's state */
 HLE(_ZN2nn2os21ReleaseLightSemaphoreEPNS0_18LightSemaphoreTypeEi) { sema_release(obj(ARG(0), K_SEMA), (int)ARG(1)); }
 
 /* ---- message queues (normal and light): the guest's buffer size is the capacity ------------------------------ */
@@ -1571,7 +1600,7 @@ HLE(_ZN2nn2os22TryReceiveMessageQueueEPmPNS0_16MessageQueueTypeE) {
     if (ok) G64(ARG(0)) = v;
     RET(ok);
 }
-/* ReleaseSemaphore(SemaphoreType*): the NS2 SDK's form without a count */
+/* ReleaseSemaphore(SemaphoreType*): the console SDK's form without a count */
 HLE(_ZN2nn2os16ReleaseSemaphoreEPNS0_13SemaphoreTypeE) { sema_release(obj(ARG(0), K_SEMA), 1); }
 HLE(_ZN2nn2os19TryAcquireSemaphoreEPNS0_13SemaphoreTypeE) {
     Obj *s = obj(ARG(0), K_SEMA);

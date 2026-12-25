@@ -1,6 +1,6 @@
 #version 450
 // (2026-12-07, G1/G11, RX_VK_DLSS_PARTICLES=1) Per-particle 60 fps motion & depth pass for nn::vfx (c13+c14)
-// scene particles (Poe souls, Navi halo, flames, falling leaves). Tile-culled in shared memory so 98%+ of 8x8
+// scene particles (ghost souls, the guide halo, flames, falling leaves). Tile-culled in shared memory so 98%+ of 8x8
 // tiles exit immediately with zero image reads; covered pixels take the nearest unoccluded particle's exact
 // screen-space motion vector and reversed/raw depth while excluding soft outer dark fringes.
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -49,8 +49,8 @@ void main() {
     if (any(greaterThanEqual(g, pc.size))) return;
 
     // Pixel-exact particle silhouette gate: compare raw scene color before the first nn::vfx particle draw
-    // against raw scene color after particles. Link, sword, shield, grass, dirt, and sky have delta == 0.0
-    // and exit immediately -> zero smear blob / halo artifacts over Link or the background.
+    // against raw scene color after particles. The hero, sword, shield, grass, dirt, and sky have delta == 0.0
+    // and exit immediately -> zero smear blob / halo artifacts over the hero or the background.
     const vec3 pre  = texelFetch(pre_ptcl_color, g, 0).rgb;
     const vec3 post = texelFetch(post_ptcl_color, g, 0).rgb;
     const vec3 diff = abs(post - pre);

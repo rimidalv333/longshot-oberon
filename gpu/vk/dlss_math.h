@@ -27,7 +27,7 @@ static inline void dlss_jitter_pixels(unsigned frame, int phases, float out[2]) 
     out[1] = dlss_halton(i, 3) - 0.5f;
 }
 
-/* The frame's jitter for a projection matrix p (row major, as the game fills its views' uniform buffers: nx2/oot_jitter.py),
+/* The frame's jitter for a projection matrix p (row major, as the game fills its views' uniform buffers: recomp/game_jitter.py),
    in clip space (what p[0][2] and p[1][2] get) into out, for a scene of w x h pixels; 0 (none) when p is not one of the
    picture's: not perspective (its w row is not 0 0 -1 0: a shadow map's, the HUD's) or not of 16:9 or the window's ratio
    wide (0: 16:9 only), or when there is no scene size (DLSS not drawing) */
@@ -112,7 +112,7 @@ struct CutDetail {
 };
 
 /// (2026-12-07, CAM_CUT2) Previous-frame camera velocity for RX_VK_CAM_CUT_SMART=1 so continuous
-/// high-speed motion (hookshot pull, Epona gallop, fast pitch/orbit) never triggers a false cut.
+/// high-speed motion (hookshot pull, the horse gallop, fast pitch/orbit) never triggers a false cut.
 struct SmartCamState {
     float prev_dp[3]{};
     bool has_vel = false;
@@ -152,7 +152,7 @@ inline bool extract_camera_pose(const float vp[16], const float proj[16], float 
 /// (2026-12-03, CAM_CUT1) Detects hard camera cuts, room/position teleports, and sudden FOV snaps directly from
 /// this frame's and the previous frame's camera matrices (`reproject = previous * inverse(current)`).
 /// Returns true only on unmistakable discontinuities (> 30 deg single-frame rotation / flip, > 67% screen teleport
-/// at 4 m, or > 35% instant FOV snap) — well above running, Epona, hookshot, or fast stick turns.
+/// at 4 m, or > 35% instant FOV snap) — well above running, the horse, hookshot, or fast stick turns.
 inline bool is_camera_cut_detail(const float reproject[16], const float proj_now[16], const float proj_prev[16],
                                  CutDetail* detail = nullptr) {
     CutDetail d{};

@@ -4,7 +4,7 @@
 // The camera is taken exactly as vk_temporal.cpp's temporal_note_scene_draw takes it, from the draws into the scene's
 // colour target: their vertex stage's uniform buffer 3 holds the target's size at 0x120, this frame's view-projection at 0x30 (row major,
 // clip = M * position) and the projection at 0x70, its w row (0, 0, -1, 0) at 0xa0. The jitter the host put on the
-// projection (nx2/oot_jitter.py: P[0][2] and P[1][2]) is read back from it, given to FSR in render pixels and taken off the
+// projection (recomp/game_jitter.py: P[0][2] and P[1][2]) is read back from it, given to FSR in render pixels and taken off the
 // motion, with dlss_math.h's functions: the same jitter, read the same way, as DLSS's.
 #include "vk_fsr3_inputs.h"
 
@@ -51,7 +51,7 @@ struct Image {
 struct Camera {
     float current[16]{};      // (its view-projection, jittered)
     float projection[16]{};   // (its projection, jittered: the near plane and the field of view come from it)
-    float jitter[2]{};        // (the projection's offset of the picture's centre, in clip space: nx2/oot_jitter.py)
+    float jitter[2]{};        // (the projection's offset of the picture's centre, in clip space: recomp/game_jitter.py)
     uint32_t width = 0, height = 0;
     Texture* depth = nullptr;
     uint64_t depth_gen = 0;   // (texture_destroy_generation when taken: a depth texture destroyed since is not used)
@@ -62,6 +62,7 @@ struct Camera {
 struct State {
     std::mutex mu;
     Camera cam;               // (this frame's, since the last prepare)
+    std::atomic<uint64_t> cam_seen{0};   // (TURBO5, CS1: cam's frame << 24 | its pixels while it is valid, else 0: read without the lock)
     Image color;
     // (AC1: two of the depth and motion, a frame each, with frame generation on the compute queue: the next frame's are made in its
     // scene while the compute queue may still read this frame's. One otherwise: slot stays 0)
@@ -98,6 +99,7 @@ struct State {
     bool told_async_copy = false;       // (AC1+INP1: RX_VK_FSR3_ASYNC_COPY=1)
     bool told_cutscene = false;         // (G3: RX_VK_FSR3_CUTSCENE_INPUTS=1)
     std::atomic<uint64_t> taken{0};     // (take_motion's copies: motions_taken)
+    std::atomic<bool> own{true};   // (2026-12-23, TURBO8 / FGC1: the last frame's depth and motion are in images of this file's own)
 };
 State& st() {
     static State s;
@@ -117,6 +119,7 @@ void free_dead() {
     const uint64_t now = texture_frame_no(), done = vk_timeline_completed();
     for (size_t i = 0; i < s.dead.size();) {
         if (now - s.dead[i].frame > 4 && s.dead[i].value && done >= s.dead[i].value) {
+            rec::DeadPast past;   // (TURBO6, DF1: the GPU has run what used it, so the recorder is past that too)
             s.dead[i].free();
             s.dead[i] = std::move(s.dead.back());
             s.dead.pop_back();
@@ -265,9 +268,11 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     if (!color0 || !depth || !camera || camera_size < 0x230 || width < 640 || height < 360) return;
     if (!scene_format(color0->format) || !wanted()) return;
     State& s = st();
+    const uint64_t now = texture_frame_no(), pixels = (uint64_t)width * height;
+    // (TURBO5, CS1: the same answer without the lock, as vk_temporal.cpp's temporal_note_scene_draw)
+    if (const uint64_t seen = s.cam_seen.load(std::memory_order_relaxed); seen && seen >> 24 == now && pixels <= (seen & 0xffffff)) return;
     std::lock_guard lk(s.mu);
-    const uint64_t now = texture_frame_no();
-    if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
+    if (s.cam.valid && s.cam.frame == now && pixels <= (uint64_t)s.cam.width * s.cam.height)
         return;   // (the largest one of the frame wins)
     float c[0x230 / 4];
     if (!memory_read_as_submitted(camera, c, sizeof c)) return;
@@ -282,6 +287,7 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     k.jitter[0] = -c[0x78 / 4], k.jitter[1] = -c[0x88 / 4];
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.valid = true;
+    s.cam_seen.store(pixels < 1u << 24 ? now << 24 | pixels : 0, std::memory_order_relaxed);
 }
 
 bool is_scene(const Texture* in) {
@@ -296,7 +302,7 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out) 
     std::lock_guard lk(s.mu);
     free_dead();
     const Camera cam = s.cam;
-    s.cam.valid = false;   // (each frame's own camera)
+    s.cam.valid = false, s.cam_seen.store(0, std::memory_order_relaxed);   // (each frame's own camera)
     if (!in || !in_view) return fail("no input view");
     if (!scene_format(in->format)) return fail("unexpected scene colour format");
     const uint64_t now = texture_frame_no();
@@ -411,7 +417,7 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out) 
                      ? (float)std::min(250.0, std::chrono::duration<double, std::milli>(t - s.last_time).count())
                      : 16.667f;
     f.frame = now;
-    s.frame = f, s.have_frame = true;
+    s.frame = f, s.have_frame = true, s.own.store(true, std::memory_order_relaxed);
     s.last_time = t;
     s.last_frame = now;
     s.last_format = in->format, s.last_psycho = psycho;
@@ -481,7 +487,7 @@ bool prepare_from_cam(VkCommandBuffer cmd) {
     if (!make_pipeline()) return false;
     const VkImageView dview = depth_view(cam.depth);
     if (!dview) return false;
-    s.cam.valid = false;
+    s.cam.valid = false, s.cam_seen.store(0, std::memory_order_relaxed);
     struct Disturbed {
         ~Disturbed() { descriptors_disturbed(); }
     } disturbed;
@@ -571,7 +577,7 @@ bool prepare_from_cam(VkCommandBuffer cmd) {
                      ? (float)std::min(250.0, std::chrono::duration<double, std::milli>(t - s.last_time).count())
                      : 16.667f;
     f.frame = now;
-    s.frame = f, s.have_frame = true;
+    s.frame = f, s.have_frame = true, s.own.store(true, std::memory_order_relaxed);
     s.last_time = t;
     s.last_frame = now;
     std::memcpy(s.last_vp, cam.current, sizeof s.last_vp);
@@ -626,7 +632,7 @@ bool share_with_temporal() {
 
 bool async_safe() {
     static const bool async_copy = env_switch("RX_VK_FSR3_ASYNC_COPY") != 0;
-    return !share_with_temporal() || async_copy;
+    return !share_with_temporal() || (async_copy && st().own.load(std::memory_order_relaxed));   // (FGC1: a frame published while no frames were made was not copied)
 }
 
 void publish_temporal(VkImageView color, VkImageView depth, VkImage depth_image, VkImageView motion, VkImage motion_image,
@@ -685,7 +691,7 @@ void publish_temporal(VkImageView color, VkImageView depth, VkImage depth_image,
                      ? (float)std::min(250.0, std::chrono::duration<double, std::milli>(t - s.last_time).count())
                      : 16.667f;
     f.frame = frame;
-    s.frame = f, s.have_frame = true;
+    s.frame = f, s.have_frame = true, s.own.store(out_depth != depth, std::memory_order_relaxed);   // (FGC1)
     s.last_time = t;
     s.last_frame = frame;
     if (!reset) s.taken.fetch_add(1, std::memory_order_relaxed);

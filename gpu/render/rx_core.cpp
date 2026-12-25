@@ -2469,7 +2469,7 @@ void queue_present(std::function<void()> fn) {
 /// and reduced to a 16x9 grid of mean luma on a worker. A frame whose cells jump away from both neighbours while the
 /// neighbours agree is a one-frame flash: logged ("rx: flash ...") and the three frames saved as PNGs (the first 40).
 /// RX_FLASH_DELTA=<0-255>: the cell jump that counts (default 48); RX_FLASH_CELLS: how many cells must jump (default 8:
-/// a small bright thing moving fast, such as a fairy, jumps in 2-5); frames are dropped when the ring is full.
+/// a small bright thing moving fast, such as a flying light, jumps in 2-5); frames are dropped when the ring is full.
 namespace {
 struct FlashFrame {
     int64_t frame = 0, t_ns = 0;
@@ -3197,7 +3197,7 @@ void clear(Channel& ch, const Regs& r) {
     // A target past rt_control.count is not bound, and clearing it does nothing (suyu: FindColorBuffer gives no view
     // for index >= rt_control.count). TOTK clears targets 2 and 3 of its half-resolution lighting pass with only
     // target 0 enabled, right before the full-resolution composite reads them: clearing them took the cave's ambient
-    // light off Link's skin (left orange by the subsurface term). RX_CLEAR_ALL_RTS=1: the old behavior.
+    // light off the hero's skin (left orange by the subsurface term). RX_CLEAR_ALL_RTS=1: the old behavior.
     static const bool all_rts = env_flag("RX_CLEAR_ALL_RTS");
     const bool any_color = cs.R || cs.G || cs.B || cs.A;
     const bool color = any_color && (all_rts || cs.RT < r.rt_control.count);

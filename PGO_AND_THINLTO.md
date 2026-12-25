@@ -28,8 +28,11 @@ with **profile-guided optimisation** (PGO) from a profile recorded **on the cons
 2. Copy it to the console and tell it where to write the profile. `longshot_env.txt` doesn't accept paths, so use a
    `longshot_test_env.txt` in the title folder: copy your full `longshot_env.txt` into it (it replaces the normal
    file entirely) and add `HOS_PGO=/app0/vk.profraw`.
+   With `HOS_PGO_PLAY=1` beside it nothing has to be done by hand (steps 3 and 4 fall away): the counts start once the game's
+   world has been drawn for a couple of seconds, and the file is written after every 45 seconds of play. Play, close the
+   game, copy the file.
 3. Start the game and load your save. Create an empty file `/app0/vk.profraw.reset` (this drops the counts from
-   loading), then play 10–15 minutes of normal play: Kokiri Forest, Hyrule Field, the market, a few area changes.
+   loading), then play 10–15 minutes of normal play: the first forest, the open field, the market, a few area changes.
 4. Create an empty file `/app0/vk.profraw.dump`. The title writes `/app0/vk.profraw`.
 5. Copy `vk.profraw` to the PC and convert it:
    ```bash
@@ -38,5 +41,5 @@ with **profile-guided optimisation** (PGO) from a profile recorded **on the cons
 6. Delete `longshot_test_env.txt` from the console and run `bash build.sh` again. The renderer recompiles with the
    new profile, and the build log says `ps5: the renderer built with the profile ...`.
 
-The game's own code isn't profiled this way. Its 680 hottest functions are compiled at `-O2` from Longshot's hot list
-(`ps5/profiles/hot_funcs_longshot_v3.txt`).
+The game's own code isn't profiled this way. Its 4,157 busiest functions (Longshot's list of 680 and what a console
+run showed beside them) are compiled at `-O2`: `ps5/profiles/hot_funcs_longshot_v4.txt`.

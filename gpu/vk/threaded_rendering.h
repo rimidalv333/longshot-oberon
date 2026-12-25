@@ -24,7 +24,7 @@ enum { AUTO = 0, ON = 1, OFF = 2 };   // (the row's values, in V-Sync's order: A
 /// THE GATE: Auto's one switch. True: Auto follows the rule below (kAutoCpus, and off where unsafe), so a PC with kAutoCpus
 /// logical processors for the game runs the render thread and the recorder thread by default. False: Auto is Off
 /// everywhere and the row changes nobody's default; nothing else needs to change to turn Auto off again. Still open with
-/// it on: the game's large GPU-written tables (Hyrule Field's culling tables) can be read a frame old behind the game.
+/// it on: the game's large GPU-written tables (the open field's culling tables) can be read a frame old behind the game.
 constexpr bool kAutoEnabled = true;
 /// Auto's threshold: the logical processors the process may run on, from which it picks the render thread and the recorder
 /// thread (the game's own threads, the replay, the recorder and the parallel replay's workers beside one another)

@@ -1,4 +1,4 @@
-// (longshot) AMD FidelityFX Super Resolution 3.1 (the FSR 3.1.4 upscaler of FidelityFX SDK v1.1.4) in place of OoT's
+// (longshot) AMD FidelityFX Super Resolution 3.1 (the FSR 3.1.4 upscaler of FidelityFX SDK v1.1.4) in place of the game's
 // gameplay upscale network, the same place NVIDIA DLSS takes (vk_dlss.h). Built from AMD's open shader sources
 // (third_party/fidelityfx-sdk, compiled into gpu/vk/shaders by scripts/fsr3_shaders.py): every pass is a dispatch of ours,
 // and nothing of AMD's is linked or loaded at run time, so it is in every build and runs on any GPU with what supported()
@@ -76,7 +76,7 @@ void release();
 bool fsr3_chosen();
 /// (longshot) FSR 3.1 draws on vk_temporal.cpp's chain, as an engine of it (fsr3_engine): the chain's inputs, the skinned
 /// draws' own motion in them. With its own inputs (vk_fsr3_inputs.cpp) the motion was the camera's alone, and what moves with
-/// the camera, Link above all, smeared while he walked. RX_VK_FSR3_CHAIN=0: its own inputs, as before
+/// the camera, the hero above all, smeared while he walked. RX_VK_FSR3_CHAIN=0: its own inputs, as before
 bool fsr3_on_chain();
 /// FSR 3.1 upscales with its own inputs (fsr3_upscale below): chosen, and not on the chain
 bool fsr3_wanted();

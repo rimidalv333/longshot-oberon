@@ -1,6 +1,10 @@
 /* SDL3 or SDL2 behind one set of calls (hos_sdl.h). Each call is SDL3's or SDL2's, the same work under other names;
    SDL3 returns C's bool where SDL2 returned 0 for success or an SDL_bool, and the events and a few structures are laid
    out differently (both read here at their offsets: SDL_Event is 128 bytes in SDL3, 56 in SDL2). */
+/* This port contains no game data. It is built by each user from a copy of the game they own and dumped themselves.
+   Distributing it already built — as a PKG, an FPKG, or an archive of the whole project with the game included —
+   distributes that copyrighted game to people who do not own it: that is piracy, and it is not endorsed by this
+   project's author. The lawful way to use this project is to build it yourself from your own copy. */
 #include "hos.h"
 #include "hos_sdl.h"
 #include <stdio.h>

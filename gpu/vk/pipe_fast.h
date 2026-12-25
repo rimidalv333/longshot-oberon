@@ -11,9 +11,9 @@
 
 namespace mkwvk::pipe_fast {
 
-inline constexpr size_t kLoadsSets = 128;
+inline constexpr size_t kLoadsSets = 1024;   // (TURBO7: 128 and 256 below held 256 programs and 512 pipelines; a busy scene has more)
 inline constexpr size_t kLoadsWays = 2;
-inline constexpr size_t kPipeSets = 256;
+inline constexpr size_t kPipeSets = 1024;
 inline constexpr size_t kPipeWays = 2;
 
 inline constexpr uint32_t kVkStageVertexBit = 0x00000001u;
@@ -126,6 +126,7 @@ struct StateT {
     uint8_t l1_mru[kPipeSets]{};
     FlatMap<uint64_t, PipeEntryT*> mine;
     Stats stats{};
+    const PipeL1EntryT<PipeEntryT>* last_hit = nullptr;   // (TURBO7, LA1: the entry lookup answered from)
 };
 
 template <class ProgramT>
@@ -266,12 +267,14 @@ template <class PipeEntryT, class ProgramT, class NvnStateT, class TargetsT>
     const uint8_t w0 = st.l1_mru[set] & 1u;
     if (matches(st.l1[set][w0], prog_ptr, prog_key, prog_variant, (uint8_t)topo_c, samples, n,
                 depth_format, eds_mask, vi, s, at, blend_en, poly_mode, depth_clamp, a2c)) {
+        st.last_hit = &st.l1[set][w0];   // (TURBO7, LA1)
         return st.l1[set][w0].pe;
     }
     const uint8_t w1 = w0 ^ 1u;
     if (matches(st.l1[set][w1], prog_ptr, prog_key, prog_variant, (uint8_t)topo_c, samples, n,
                 depth_format, eds_mask, vi, s, at, blend_en, poly_mode, depth_clamp, a2c)) {
         st.l1_mru[set] = w1;
+        st.last_hit = &st.l1[set][w1];
         return st.l1[set][w1].pe;
     }
     return nullptr;

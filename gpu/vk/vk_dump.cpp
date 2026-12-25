@@ -477,7 +477,7 @@ void dump_buffer(VkCommandBuffer cmd, VkBuffer src, VkDeviceSize off, VkDeviceSi
     buf_items.push_back(std::move(it));
 }
 
-// (GPUTRUTH1, 2026-12-17: the Ice Cavern's icicles) what a draw's buffers hold on the GPU right before it
+// (GPUTRUTH1, 2026-12-17: the ice cave's icicles) what a draw's buffers hold on the GPU right before it
 namespace {
 struct RangeItem {
     VkBuffer buffer = VK_NULL_HANDLE;

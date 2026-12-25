@@ -1,6 +1,6 @@
 #version 450
 // (2026-11-23, after ProjectReLink 0.7.9.3's dlss_out.comp) The upscaler's picture (FSR 3.1's, DLSS's, on the temporal chain:
-// vk_temporal.cpp) into OoT's gameplay upscale's output, as dlss_out.comp writes it (the square of its perceptual encoding:
+// vk_temporal.cpp) into the game's gameplay upscale's output, as dlss_out.comp writes it (the square of its perceptual encoding:
 // linear colour again), sharpened first: the 3D alone, before the game draws its HUD over it, at its own size, in the
 // perceptual encoding (as the eye weighs it). The pixel is pushed away from the mean of its four neighbours and held near the
 // darkest and the lightest of the five: it may pass them by pc.over of their distance, no more. The overshoot is a share of

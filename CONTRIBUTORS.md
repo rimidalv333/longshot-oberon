@@ -42,7 +42,7 @@ Lossless Scaling frame generation builds on the work of these projects (see [LOS
 | Contributor | Contribution |
 | --- | --- |
 | [@mtp-24](https://github.com/mtp-24) | Native 5.1 surround sound output on PS5 (`sceAudioOut` 8-channel port with stereo fold-down fallback) |
-| [@morpheus302](https://github.com/morpheus302) | DualSense gyro motion controls (`hos_sdl_pad_has_sensor`, `hos_sdl_pad_sensor_enable`, `hos_sdl_pad_sensor` via `scePadSetMotionSensorState`) and DualSense microphone for the ocarina (`hos_sdl_mic_*` on `sceAudioIn`), ported from [PS5_Grapnel v0.2.1](https://github.com/morpheus302/PS5_Grapnel/tree/v0.2.1) |
+| [@morpheus302](https://github.com/morpheus302) | DualSense gyro motion controls (`hos_sdl_pad_has_sensor`, `hos_sdl_pad_sensor_enable`, `hos_sdl_pad_sensor` via `scePadSetMotionSensorState`) and DualSense microphone for the flute (`hos_sdl_mic_*` on `sceAudioIn`), ported from [PS5_Grapnel v0.2.1](https://github.com/morpheus302/PS5_Grapnel/tree/v0.2.1) |
 | [@mihawk-99](https://github.com/mihawk-99) | `sceAudioIn` DualSense microphone capture method (`PS5_RetroArch`), used by `host/ps5/ps5_mic.h` |
 
 ## 3.0.1

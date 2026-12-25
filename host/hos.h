@@ -1,4 +1,4 @@
-/* Horizon OS layer (HLE of the Nintendo SDK at the nn:: boundary) for a64-kit games.
+/* Horizon OS layer (HLE of the console's SDK at the nn:: boundary) for a64-kit games.
 
    An import or SDK function the game calls is a C function `void imp_<mangled name>(Ctx *c)` (HLE(...) below):
    arguments in c->x[0..7], the result in c->x[0]. A symbol with such a definition is hooked both where the game
@@ -42,7 +42,7 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
    0 to run the function as usual. build.py splices the call into the lifted code (only that file recompiles). */
 #define ENTRY_HOOK(addr) int entry_##addr(Ctx *c)
 /* ENTRY_HOOK_SYM(sym) { ... }: the same at the entry of the SDK's definition of the symbol (found in the image's symbol table),
-   spliced in by the standalone lift (longshot #1209: nx2/entry_hooks.py; a new one lifts again) */
+   spliced in by the standalone lift (longshot #1209: recomp/entry_hooks.py; a new one lifts again) */
 #define ENTRY_HOOK_SYM(sym) int entry_sym_##sym(Ctx *c)
 /* ENTRY_HOOK_SYM_FROM(sym, min) { ... }: the same, called only when x2 (the size argument) is min or more: the spliced line
    tests it, so smaller calls stay in the lifted code without a call (the hook declines them too) */
@@ -77,8 +77,8 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 extern const uint64_t hos_image_base, hos_image_end;   /* (gen/hos_image.c) */
 extern const uint64_t hos_program_id;                  /* (gen/hos_image.c: main.npdm's) */
 extern const char hos_main_build_id[];                 /* (gen/hos_image.c: main's NSO build id, hex) */
-/* (oot-recomp) MKW's own hooks at fixed guest addresses (its frame pacer in nvn_native.c / nn_vi.c, its idle loop in
-   hos_thread.c) run only when the lifted main is Mario Kart World's: any other game has other code there */
+/* (this port) MKW's own hooks at fixed guest addresses (its frame pacer in nvn_native.c / nn_vi.c, its idle loop in
+   hos_thread.c) run only when the lifted main is that of mkw-recomp's game: any other game has other code there */
 int hos_game_is_mkw(void);
 #define HOS_GAME_TITLE "Longshot"
 uint64_t hos_used_memory(uint64_t base);   /* (hos_mem.c) base + heap + the game's mapped pages: the used memory it is told */
@@ -113,7 +113,7 @@ extern uint64_t hos_space_end;   /* web: the guest window ends where the host's 
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     return a < (uint64_t)HOS_SPACE_END && n <= (uint64_t)HOS_SPACE_END - a ? GP(a) : (void *)0;
 }
-#define HOS_TICK_HZ 31250000ULL   /* (mkw-recomp: the NS2 counter; the SDK checks it at init) */
+#define HOS_TICK_HZ 31250000ULL   /* (mkw-recomp: the console counter; the SDK checks it at init) */
 
 /* ---- logging: HOS_TRACE=1 logs every HLE call that uses HOS_TRACE_CALL. hos_log is info; hos_log_at gives a line another level,
    written after the thread's tag ("[hos host] [trace] vk: ..."), for the launcher's log to show or leave out (docs/development.md) */

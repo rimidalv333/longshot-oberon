@@ -3,7 +3,7 @@
 // IntelDriverGate (vk_internal.h) lets one thread at a time into igvk64's compiler because it faulted with two in it on an
 // Arc A750 and a UHD. On the Arc B-series (Battlemage, PCI device 0xE2xx) with driver 32.0.101.9154 that cost minutes at
 // every area's first visit and its reason did not show: run on a B580 (0xE20B, a Core i5-13600K, six background workers),
-// a first visit froze the picture for 248 s in Hyrule Field (398 programs) and 409 s in the Market (322) with one thread
+// a first visit froze the picture for 248 s in the open field (398 programs) and 409 s in the Market (322) with one thread
 // in the compiler; side by side, over three launches and ten other areas, 1,111 programs were first compiled with no
 // frame under 5 fps, each area steady in 20 to 80 s, and no fault, device loss or exit. So Auto is side by side on that
 // family from the driver that was run, and one at a time on every other Intel GPU, as before: nothing was measured there.

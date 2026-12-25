@@ -342,7 +342,7 @@ constexpr VkImageSubresourceRange ALL_LEVELS{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_RE
 
 /// The made frame of Frame generation at 2x by this backend: RX_VK_FSR_FG=1 (opt-in). Without it the renderer's own blend
 /// makes it, as at 3x and more. FSR 3.1's interpolation has no HUD-less colour here (the game draws its HUD into the same
-/// picture), so it moved the HUD with the scene: smeared HUD, a ghost trail behind Link, a see-through rectangle, at 2x only
+/// picture), so it moved the HUD with the scene: smeared HUD, a ghost trail behind the hero, a see-through rectangle, at 2x only
 /// (#1635 and seven duplicates, 2026-11-10). RX_VK_FSR_FG=1 asks for it over the row, =0 never.
 uint32_t asked() {
     static const int env = []() {
@@ -946,7 +946,7 @@ bool generate(VkCommandBuffer cmd, const Inputs& in) {
     k.optical_flow_scale[0] = 1.0f / (float)g.of_width, k.optical_flow_scale[1] = 1.0f / (float)g.of_height;   // (HALFOF1)
     k.optical_flow_block_size = (int32_t)kOfBlockSize;
     // (2026-12-07, G9/G10, RX_VK_FSR3_NEAR_TUNE=1) Bit 16 of dispatchFlags enables tuned FI_NEAR_GUARD / FI_OF_GUARD
-    // thresholds in the vendored FI shaders so opaque close-up Link stays crisp while faded crawlspace Link stays clean.
+    // thresholds in the vendored FI shaders so opaque close-up hero stays crisp while faded crawlspace the hero stays clean.
     static const bool near_tune = !getenv("RX_VK_FSR3_NEAR_TUNE") || atoi(getenv("RX_VK_FSR3_NEAR_TUNE")) != 0;
     if (near_tune) {
         static bool told_nt = false;
@@ -955,7 +955,7 @@ bool generate(VkCommandBuffer cmd, const Inputs& in) {
             logf("vk: fsr3fi: tuned near-camera & optical-flow guard thresholds active (G9/G10, RX_VK_FSR3_NEAR_TUNE=1)");
         }
     }
-    k.dispatch_flags = (near_tune && !in.faded_near_actor) ? (1 << 16) : 0;   // (bit 16: RX_VK_FSR3_NEAR_TUNE unless faded Link)
+    k.dispatch_flags = (near_tune && !in.faded_near_actor) ? (1 << 16) : 0;   // (bit 16: RX_VK_FSR3_NEAR_TUNE unless faded hero)
     k.max_render_size[0] = rw, k.max_render_size[1] = rh;
     k.optical_flow_half_res_mode = g.of_half_res ? 1 : 0;
     k.num_instances = 1;
@@ -1159,8 +1159,8 @@ bool generate(VkCommandBuffer cmd, const Inputs& in) {
         if (overlap && !reset) dispatch_fi_reconstruct_prev_depth();
     }
     // (2026-12-07, G12/G9/G10/G3, RX_VK_FSR3_SCD_TRUST_CAM=1) AMD's internal optical-flow 3x3 luma-histogram SCD
-    // forces 4 consecutive 30 fps repeat frames whenever histogram divergence > 0.45 (hookshot pulls, close-up Link,
-    // crawlspace brightness transitions, Sun's Song sky sweeps). When trusting CAM_CUT1/CAM_CUT2 camera-matrix cuts,
+    // forces 4 consecutive 30 fps repeat frames whenever histogram divergence > 0.45 (hookshot pulls, close-up hero,
+    // crawlspace brightness transitions, the day song sky sweeps). When trusting CAM_CUT1/CAM_CUT2 camera-matrix cuts,
     // skip SCD completely and keep of_scd_output zeroed (also saves 2 compute dispatches + 2 barriers/frame).
     static const bool scd_trust_cam = !getenv("RX_VK_FSR3_SCD_TRUST_CAM") || atoi(getenv("RX_VK_FSR3_SCD_TRUST_CAM")) != 0;
     if (scd_trust_cam) {

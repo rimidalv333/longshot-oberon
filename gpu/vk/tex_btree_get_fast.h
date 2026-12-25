@@ -102,7 +102,7 @@ private:
                                        [](const ImageEntry& e, uint64_t s) { return e.lo < s; });
             for (; it != index.ranges.end() && it->lo < hi; ++it) {
                 if (lo >= it->end) continue;
-                // (2026-11-21, base PS5: preserve gpu_write_history.h's partial-write guard for sky clouds / Temple of Time light shafts)
+                // (2026-11-21, base PS5: preserve gpu_write_history.h's partial-write guard for sky clouds / the old temple light shafts)
                 static const bool partial_replaces = [] {
                     const char* e = std::getenv("RX_VK_DRAWN_PARTIAL_WRITE");
                     return e && *e && *e != '0';

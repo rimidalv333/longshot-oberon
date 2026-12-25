@@ -1,9 +1,9 @@
 # host/: the standalone runtime
 
 A fork of the Horizon OS layer of NotRexed's a64-kit (`hos/`, TOTKPort commit `e88744a`, 2026-10-31), the runtime
-that runs Tears of the Kingdom natively. It replaces the Nintendo SDK at the `nn::` boundary: an
+that runs another game natively. It replaces the console's SDK at the `nn::` boundary: an
 `HLE(<mangled name>)` function here stands in for that SDK function wherever the game calls it
-(`nx2/standalone.py` picks them up at lift time). The rest of the SDK runs as lifted code.
+(`recomp/standalone.py` picks them up at lift time). The rest of the SDK runs as lifted code.
 
 Taken unmodified except as noted:
 `hos.h`, `hos_main.c`, `hos_mem.c`, `hos_thread.c`, `hos_svc.c`, `hos_hostcall.c`, `nn_os_sync.c`, `nn_fs.c`,
@@ -15,9 +15,9 @@ mkw-recomp's changes:
   commits what it hands out (`hos_commit`), and `mkw_glue.c` commits anything else on first touch. TOTK's whole
   4 GB window was committed up front.
 - `hos_main.c`: the image base comes from `gen/hos_image.c`.
-- `hos_mem.c`: the default memory size is a NS2 application's 9809 MB.
+- `hos_mem.c`: the default memory size is a console application's 9809 MB.
 - `hos_svc.c`: MKW's program id, and the code region at the image base.
-- **Graphics.** `nvn_native.c` is TOTKPort's native NVN layer for NVN2: the NS2 driver's device limits (read by
+- **Graphics.** `nvn_native.c` is TOTKPort's native NVN layer for NVN2: the console driver's device limits (read by
   running its nvnDeviceGetInteger under Unicorn), GPU addresses over the 64-bit window (identity below 1 TB, virtual
   pools above), program builders, native images, sparse tile layouts; procs it lacks log their first call and answer
   0 (`HOS_NVN_STRICT=1`: stop, as in TOTKPort). `display.c` is TOTKPort's window without its emulated-GPU fallback.

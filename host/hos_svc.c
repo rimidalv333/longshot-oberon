@@ -12,8 +12,8 @@
 #define R_OK 0
 /* (mkw-recomp) the region of GetInfo 29/30: 128 GB at 192 GB, between the heap (up from 64 GB) and the address
    regions (down from 512 GB); the SDK's VAMM backs pieces of it with MapPhysicalMemory */
-#define HOS_NX2_REGION_BASE 0x3000000000ULL
-#define HOS_NX2_REGION_SIZE 0x2000000000ULL
+#define HOS_REGION_BASE 0x3000000000ULL
+#define HOS_REGION_SIZE 0x2000000000ULL
 #define R_INVALID_ENUM 0xF001   /* svc::ResultInvalidEnumValue */
 
 static uint64_t get_info(uint32_t id0, uint64_t id1, int *ok) {
@@ -35,7 +35,7 @@ static uint64_t get_info(uint32_t id0, uint64_t id1, int *ok) {
     case 15: return HOS_SYSTEM_END - HOS_SYSTEM_BASE;      /* StackRegionSize */
     case 16: case 17: return 0;                            /* SystemResourceSize total / used */
     case 18: return hos_program_id;                        /* ProgramId (main.npdm's, gen/hos_image.c) */
-    case 20: {   /* UserExceptionContextAddress: (longshot) OoT's nn::os::SetDyingMessageRegionPrivate writes its
+    case 20: {   /* UserExceptionContextAddress: (longshot) the game's nn::os::SetDyingMessageRegionPrivate writes its
                     dying-message region into it; a zeroed page, made once */
         static uint64_t ctx_page;
         if (!ctx_page) ctx_page = hos_sys_alloc(0x1000, 0x1000);
@@ -44,11 +44,11 @@ static uint64_t get_info(uint32_t id0, uint64_t id1, int *ok) {
     case 21: return hos_total_memory;                      /* TotalNonSystemMemorySize */
     case 22: return hos_used_memory(hos_program_size);     /* UsedNonSystemMemorySize */
     case 23: return 1;                                     /* IsApplication */
-    /* the NS2 SDK's (ids from Eglantine's svc_types.h / svc_info.cpp) */
+    /* the console SDK's (ids from Eglantine's svc_types.h / svc_info.cpp) */
     case 24: return 256;                                   /* FreeThreadCount */
     case 28: return 0;                                     /* AliasRegionExtraSize */
-    case 29: return HOS_NX2_REGION_BASE;                   /* the VAMM region nnosInitialize asks for */
-    case 30: return HOS_NX2_REGION_SIZE;
+    case 29: return HOS_REGION_BASE;                   /* the VAMM region nnosInitialize asks for */
+    case 30: return HOS_REGION_SIZE;
     case 31: case 32: return 0;                            /* remote memory (the graphics stack's): size, used */
     case 33: return 0x1000;                                /* the page granule VAMM maps in */
     case 34: return 0;                                     /* TransferMemoryHint */
@@ -220,7 +220,7 @@ static void signal_key(uint64_t key, int32_t count) {
 }
 
 /* ---- (longshot) the address arbiter: svcWaitForAddress / svcSignalToAddress -----------------------------------
-   OoT's SDK (22.2.8) uses them; MKW's never did. Waiters share the table above (on_key 2, key = the address) and klock,
+   the game's SDK (22.2.8) uses them; MKW's never did. Waiters share the table above (on_key 2, key = the address) and klock,
    so the condition check and the sleep are atomic against a signal, as in Horizon's KAddressArbiter (mesosphere).
    Wait types: 0 WaitIfLessThan, 1 DecrementAndWaitIfLessThan, 2 WaitIfEqual (32-bit), 3 WaitIfEqual64 (21.0+).
    Signal types: 0 Signal, 1 SignalAndIncrementIfEqual, 2 SignalAndModifyByWaitingCountIfEqual. */
@@ -495,7 +495,7 @@ void a64_svc(Ctx *c, uint32_t imm) {
         c->x[0] = R_OK;
         return;
     case 0x1F: { /* ConnectToNamedPort(-, name) -> (result, session handle): (longshot) SDK code that resolves a
-                    service through "sm:" (nn::sm::Initialize, from nn::nsd's HIPC client in OoT) gets a session
+                    service through "sm:" (nn::sm::Initialize, from nn::nsd's HIPC client in the game) gets a session
                     whose requests svc 0x21 answers empty, as for any service the runtime does not emulate. */
         static volatile LONG next = 0;
         const char *name = c->x[1] ? (const char *)GP(c->x[1]) : "";

@@ -8,7 +8,7 @@
 
 namespace drawn_writeback {
 
-// On the console a texture the GPU drew is in its memory as soon as the drawing is done, and Ocarina of Time relies on
+// On the console a texture the GPU drew is in its memory as soon as the drawing is done, and the game relies on
 // it: its terrain bakes each chunk's normal tile on the GPU (260 x 260 RG8, nine levels), and later moves the chunk's
 // tiles into another block with a CPU copy of their memory. Here the drawn texels were only in the Vulkan image, so
 // the copy of a drawn tile was all zero, and the ground under it came out garbled until a restart (issue 1717).

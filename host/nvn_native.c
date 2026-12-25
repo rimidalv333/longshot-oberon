@@ -14,7 +14,7 @@
    addresses. Adapted from the MIT-licensed NVN layer of d2r-mobile / MacNativeGames (jhaizhou), which runs TOTK on
    Metal: its semantics, TOTK findings and command records; simplified here where noted.
 
-   mkw-recomp: TOTKPort's hos/nvn_native.c (e88744a) for Mario Kart World's NVN2 (API 231.39): the NS2 driver's
+   mkw-recomp: TOTKPort's hos/nvn_native.c (e88744a) for another game's NVN2 (API 231.39): the console driver's
    device limits, GPU addresses over the 64-bit guest window (identity below 1 TB, virtual pools above), and NVN2's
    own procs (program builders, native images, sparse tile layouts, recording modes). The SDK's exports reach the
    same functions as the proc table (nvn2_dispatch, from gen/nvn2_exports.c). */
@@ -171,7 +171,7 @@ int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
 }
 
 /* ---- device ---- */
-static volatile LONG depth_minus_w = 1;   /* (OoT's mode from the start: the shaders prepared before the game made its device were
+static volatile LONG depth_minus_w = 1;   /* (the game's mode from the start: the shaders prepared before the game made its device were
                                             translated without the depth conversion, and the menu's text and logo fell outside the depth range
                                             on a first start. d3zessete, Longshot PR 54) */
 int nvn_depth_minus_w(void) { return depth_minus_w != 0; }
@@ -189,9 +189,9 @@ NV(nvnDeviceInitialize) {
 }
 NV(nvnDeviceFinalize) { ((nvn_dev *)P(0))->magic = 0; }
 NV(nvnDeviceGetProcAddress) { RET(U64(1) ? nvn_native_proc((const char *)GP(U64(1))) : 0); }
-/* (longshot) API version 231.40: OoT (SDK 22.2.8) skips its graphics setup unless the minor is >= 40 (main
+/* (longshot) API version 231.40: the game (SDK 22.2.8) skips its graphics setup unless the minor is >= 40 (main
    0x8348c11c); MKW's driver said 39, which MKW accepts too. */
-/* The NS2 NVN2 driver's device limits: its nvnDeviceGetInteger (sdk+0x65b680) run for every id under
+/* The console NVN2 driver's device limits: its nvnDeviceGetInteger (sdk+0x65b680) run for every id under
    Unicorn with a zeroed device. The few it reads from device state (0 there) keep NVN1's value (TOTKPort). */
 static const int devinfo[] = {
     [0x00] = 231, [0x01] = 40, [0x02] = 14, [0x03] = 65536, [0x04] = 256, [0x05] = 8, [0x06] = 32, [0x07] = 4,
@@ -237,7 +237,7 @@ NV(nvnDeviceGetImageHandle) { RET((uint64_t)I(1)); }
 NV(nvnDeviceGetTextureHandle) {
     const int t = I(1), s = I(2);
     /* The SDK sign-extends both ids before combining them, and texture 0 always means no handle.
-       A missing texture can have id -1 (Castle Town's guard house): it stays the all-ones sentinel,
+       A missing texture can have id -1 (the town's guard house): it stays the all-ones sentinel,
        rather than stopping the game here. Keep the signed ids, including their upper bits. */
     RET(t ? (uint64_t)t | (uint64_t)s << 20 : 0);
 }
@@ -324,7 +324,7 @@ NV(nvnMemoryPoolInitialize) {
     RET(1);
 }
 /* (longshot) A memory-pool call made with no pool: the game passed 0 while the banc changed (thread
-   OptimizeChangeBanc, Kakariko's day/night transition), and flags at +4 of it crashed. 0 then, and who asked, once.
+   OptimizeChangeBanc, the village's day/night transition), and flags at +4 of it crashed. 0 then, and who asked, once.
    P(0) returns NULL for a 0 argument, but dereferencing that NULL is undefined behaviour: the compiler folds the
    check away and reads A64_MEM + offset instead, so the guard has to come before the dereference. */
 static int no_pool(Ctx *c, const char *what) {
@@ -382,6 +382,8 @@ NV(nvnMemoryPoolGetSize) {
     if (no_pool(c, "size")) { RET(0); return; }
     RET(((const nvn_pool *)P(0))->size);
 }
+int hos_co_quiet_read(uint64_t lr);   /* (TURBO6: host/game_turbo6.c) */
+void hos_co_signalled(void);
 NV(nvnMemoryPoolMap) {
     if (no_pool(c, "map")) { RET(0); return; }
     const nvn_pool *o = (const nvn_pool *)P(0);
@@ -396,6 +398,7 @@ NV(nvnMemoryPoolGetBufferAddress) {
 NV(nvnMemoryPoolFlushMappedRange) {}   /* CPU writes are seen through write watch */
 NV(nvnMemoryPoolInvalidateMappedRange) {   /* the CPU is about to read what the GPU wrote */
     if (no_pool(c, "invalidate mapped range")) return;
+    if (hos_co_quiet_read(c->x[30])) return;   /* (TURBO6, D1: a read that takes the frame before's: host/game_turbo6.c) */
     const nvn_pool *o = (const nvn_pool *)P(0);
     if ((int64_t)U64(1) >= 0) rx_nvn_invalidate(o->gpu + U64(1), U64(2));
 }
@@ -491,7 +494,7 @@ NV(nvnBufferInitialize) {
 }
 NV(nvnBufferFinalize) { memset(P(0), 0, sizeof(nvn_buffer)); }
 /* (longshot, issue 287) A buffer with no memory pool, mapped: the game filled 0x3d0 bytes at what it got back, 0, and crashed
-   on a scene change (Hyrule Castle / Castle Town / Hyrule Field, Kakariko day to night; thread OptimizeChangeBanc, right after
+   on a scene change (the castle / the town / the open field, the village day to night; thread OptimizeChangeBanc, right after
    "flags of no memory pool"). Zeroed scratch memory in the game's address space instead, as large as the biggest asked for
    (never freed: it comes rarely), and who asked, once. */
 static uint64_t scratch_map(uint64_t size, uint64_t lr) {
@@ -557,7 +560,7 @@ NV(nvnSamplerPoolRegisterSampler) { rx_nvn_register_sampler(I(1), &((const nvn_s
 
 /* ---- textures ---- */
 /* (longshot) A texture builder of no address: a scratch one instead, said once. The game passed 0 after a long freeze (the
-   ocarina note sheet's first build, combat in Hyrule Field) and nvnTextureBuilderSetSwizzle read A64_MEM + 0x5c (issue 500);
+   flute note sheet's first build, combat in the open field) and nvnTextureBuilderSetSwizzle read A64_MEM + 0x5c (issue 500);
    a builder set up wrongly is a missing texture, not a crash. As PR 510 for memory pools. */
 static nvn_tex_builder *tb_or_scratch(void *p, uint64_t lr) {
     static nvn_tex_builder scratch;
@@ -630,7 +633,7 @@ static int storage_class(const nvn_texdesc *d) { return d->target == NVN_TEXTURE
 NV(nvnTextureBuilderGetStorageClass) { RET(storage_class(&CTB(P(0))->d)); }
 NV(nvnTextureBuilderGetFlags) { RET((uint32_t)CTB(P(0))->d.flags); }
 /* (longshot, issues 284 and 287) A size or alignment asked of no builder: the game passed 0 here while a scene loaded (thread
-   OptimizeChangeBanc, entering Castle Town), and the format read at +4 of it crashed the game. Size 0 then, and who asked, once */
+   OptimizeChangeBanc, entering the town), and the format read at +4 of it crashed the game. Size 0 then, and who asked, once */
 static int no_builder(Ctx *c, const char *what) {
     if (c->x[0]) return 0;
     static int told;
@@ -1151,6 +1154,12 @@ static void wait_note(int kind, int64_t t0) {
         InterlockedCompareExchange64(&last, now, 0);
     }
 }
+/* (2026-12-22, TURBO5 / CO1) whether the caller is the game's main thread, whose wait at a frame's end the renderer answers in the
+   console's order (gpu/vk/vk_replay.cpp co_frame_wait; RX_VK_OVERLAP2=4) */
+int hos_nvn_main_thread(void) {
+    HosThread *t = hos_self();
+    return t && !strcmp(hos_thread_name(t), "sead::MainThread");
+}
 /* never fenced: times out, as on the console; fenced: released once the GPU reached the fence */
 NV(nvnSyncWait) {
     const nvn_sync *s = (const nvn_sync *)P(0);
@@ -1159,7 +1168,7 @@ NV(nvnSyncWait) {
                             (unsigned long long)rx_nvn_fence(), (unsigned long long)rx_nvn_replayed());
     if (!s->fenced) { RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED); return; }
     if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (a wait flushes what it waits for) */
-    {   /* (2026-11-30, FA2, an experiment: HOS_NVN_FENCE_EARLY=1, with the render thread only) OoT's main thread waits once a frame
+    {   /* (2026-11-30, FA2, an experiment: HOS_NVN_FENCE_EARLY=1, with the render thread only) the game's main thread waits once a frame
            for the fence of the frame before's present and signals its next frame only after it (vk_replay.cpp's frame overlap
            note), so the render thread got frame N only once the GPU had finished N-1: in a heavy area (declogs 10/11: ~3,300
            draws) the replay sat 13-17 ms idle a frame, the presents waited 11-17 ms for the main thread's signal, and the game ran
@@ -1221,7 +1230,7 @@ int hos_nvn_event_value(uint64_t guest_event, uint32_t *v) {
     return 1;
 }
 NV(nvnEventGetValue) {
-    {   /* (longshot, experiment) HOS_PRESENT_NOWAIT=1: OoT's present poll (hos_thread.c present_poll) sees its frame's
+    {   /* (longshot, experiment) HOS_PRESENT_NOWAIT=1: the game's present poll (hos_thread.c present_poll) sees its frame's
            event signalled at once: the replay reads memory as submitted, so the game may go on to the next frame
            while this one is replayed, as far as the window's textures and the replay's queue let it */
         /* (longshot) RX_VK_ASYNC=1 (any value but 0), the render thread (gpu/vk/vk_replay.cpp async_on): the same, as its
@@ -1263,6 +1272,7 @@ NV(nvnEventSignal) {
     v = U32(1) == NVN_EVENT_SIGNAL_MODE_ADD ? v + U32(2) : U32(2);
     nvn_gpu_write(e->gpu, &v, 4);
     rx_nvn_event_signal(e->gpu, v);
+    hos_co_signalled();   /* (TURBO6, D2) */
 }
 
 /* ---- queue ---- */
@@ -1444,11 +1454,29 @@ NV(nvnCommandBufferSetControlMemoryCallbackEnabled) {}
 NV(nvnCommandBufferSetDebugLabel) {}
 
 static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { nvn_op_hdr h = {op, size}; memcpy(p, &h, sizeof h); }
+/* (2026-12-23, TURBO10 / CC1) what the calls below look ahead for. HOS_NVN_CALL_AHEAD=0: nothing is, and a new command buffer starts at 64 KB, as before */
+static int call_ahead_on(void) {
+    static int v = -1;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) {
+        const char *e = getenv("HOS_NVN_CALL_AHEAD");
+        on = !(e && env_value_off(e));
+        __atomic_store_n(&v, on, __ATOMIC_RELAXED);
+    }
+    return on;
+}
+/* (the game makes some of its command buffers anew each frame, at the same few addresses, and fills each with the recordings it calls: 64 KB, then 128, 256, 512,
+   what was there copied each time. One starts with the room its last recordings took, 1 MB at most: the size's power of two, by the address: rec_end) */
+static uint8_t seg_room[1024];
+static unsigned seg_room_at(uint64_t owner) { return (unsigned)((owner >> 4) * 0x9E3779B97F4A7C15ull >> 54); }
 static void cmd_reserve_rec(cmd_rec *o, size_t need) {
     if (o->seg && need + OP_RESERVE <= (size_t)(o->end - o->cur)) return;
     const size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
     size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0;
-    if (!cap) cap = 64 << 10;
+    if (!cap) {
+        const unsigned r = __atomic_load_n(&seg_room[seg_room_at(o->owner)], __ATOMIC_RELAXED);
+        cap = (size_t)1 << (r < 16 || !call_ahead_on() ? 16 : r > 20 ? 20 : r);
+    }
     while (used + need + OP_RESERVE > cap) cap *= 2;
     unsigned cls;
     uint8_t *b = (uint8_t *)pool_get(cap, &cls, "native NVN: recording buffer");
@@ -1502,7 +1530,11 @@ static unsigned rec_bucket(uint64_t ctl) { return (unsigned)(((ctl >> rec_shift)
 static SRWLOCK copy_lock = SRWLOCK_INIT;
 static volatile LONG64 copy_bytes;
 #define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
-typedef struct { uint64_t magic, bytes, cls; } copy_prefix;   /* (cls: its pool class) */
+typedef struct copy_prefix {   /* (cls: its pool class; the rest is RS1's, below: its place in the control memory, the next in its list) */
+    uint64_t magic, bytes, cls, at;
+    struct copy_prefix *next;
+    uint64_t marked;
+} copy_prefix;
 /* released copies wait until the replay passed every submit made before their release (the replay runs behind) */
 typedef struct { copy_prefix *p; uint64_t after; } dead_copy;
 static dead_copy *dead;
@@ -1684,9 +1716,143 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     logged++;
     return swept;
 }
+/* ---- (2026-12-23, TURBO10 / RS1) the same without one lock for all of it ----
+   Six threads record a frame's draws side by side: ~140 recordings and as many AddControlMemory a frame in play. Each took copy_lock for itself, and AddControlMemory
+   walked every copy in its 64 KB of control memory under it, seventeen looked at for one let go, each somewhere else in memory: 3 us a call, and main and the five
+   workers slept on the lock 1.4 to 1.8 % of the time each (turbo9's samples), in the part of the frame where all of them are at work. Here:
+   - a copy is its own list entry (its prefix holds the link: nothing allocated for it), by the 4 KB page of control memory it stands in, and a page's list has one of
+     64 locks. How many copies stand in each 64 KB is counted beside, so that a large range skips what is empty;
+   - what is let go goes to a list of its own, in the order it was let go, and leaves it from the front once the replay is past it: none of it looked at before;
+   - a handle is asked for its mark alone (its memory is not given back while a submit may still name it), not for its place in a set of all;
+   - the look for copies whose control memory the game uses for something else takes an eighth as much at a time (each copy once in ~200,000 recordings).
+   HOS_NVN_REC_LOCKS=0: one lock, as before */
+#define RS_LOCKS 64u
+#define RS_COUNTS 16384u
+#define RS_SLICE 336u
+static struct { SRWLOCK lock; char apart[64 - sizeof(SRWLOCK) % 64]; } rs_lock[RS_LOCKS];
+static copy_prefix **rs_head;       /* (by page: REC_BUCKETS) */
+static uint32_t *rs_count;          /* (by 64 KB: RS_COUNTS) */
+static int rs_mode = -1;
+static LONG64 volatile rs_made, rs_live;
+static int rs_on(void) {
+    const int on = __atomic_load_n(&rs_mode, __ATOMIC_ACQUIRE);
+    if (on >= 0) return on;
+    static SRWLOCK once = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&once);
+    if (rs_mode < 0) {
+        const char *e = getenv("HOS_NVN_REC_LOCKS");
+        const int want = !(e && env_value_off(e));
+        if (want) {
+            for (unsigned i = 0; i < RS_LOCKS; i++) InitializeSRWLock(&rs_lock[i].lock);
+            rs_count = (uint32_t *)hos_xcalloc(RS_COUNTS, sizeof *rs_count, "native NVN: recordings by place");
+            rs_head = (copy_prefix **)hos_xcalloc(REC_BUCKETS, sizeof *rs_head, "native NVN: recordings by place");
+        }
+        __atomic_store_n(&rs_mode, want, __ATOMIC_RELEASE);
+    }
+    ReleaseSRWLockExclusive(&once);
+    return rs_mode;
+}
+static unsigned rs_page(uint64_t at) { return (unsigned)(((at >> 12) * 0x9E3779B97F4A7C15ull) >> 48) & (REC_BUCKETS - 1); }
+static uint32_t *rs_counted(uint64_t at) { return &rs_count[(((at >> 16) * 0x9E3779B97F4A7C15ull) >> 48) & (RS_COUNTS - 1)]; }
+static void rs_add(copy_prefix *p, uint64_t at, int marked) {
+    p->at = at, p->marked = (uint64_t)marked;
+    const unsigned b = rs_page(at);
+    __atomic_add_fetch(rs_counted(at), 1, __ATOMIC_RELAXED);
+    AcquireSRWLockExclusive(&rs_lock[b % RS_LOCKS].lock);
+    p->next = rs_head[b];
+    __atomic_store_n(&rs_head[b], p, __ATOMIC_RELEASE);
+    ReleaseSRWLockExclusive(&rs_lock[b % RS_LOCKS].lock);
+    InterlockedIncrement64(&rs_live);
+}
+/* the copies of a page's list in [lo, hi) taken out of it, in front of out; marks: only those whose place the game wrote over (sweep_overwritten_copies' rule) */
+static copy_prefix *rs_take(unsigned b, uint64_t lo, uint64_t hi, int marks, copy_prefix *out) {
+    if (!__atomic_load_n(&rs_head[b], __ATOMIC_ACQUIRE)) return out;
+    AcquireSRWLockExclusive(&rs_lock[b % RS_LOCKS].lock);
+    for (copy_prefix **pn = &rs_head[b]; *pn;) {
+        copy_prefix *p = *pn;
+        int go = p->at >= lo && p->at < hi;
+        if (marks && (go = p->marked != 0)) {
+            uint64_t mark[2];
+            const void *at = hos_guest_range(p->at, sizeof mark);
+            if (at) memcpy(mark, at, sizeof mark);
+            go = at && !(mark[0] == COPY_MARK && mark[1] == (uint64_t)(uintptr_t)(p + 1));
+        }
+        if (!go) {
+            pn = &p->next;
+            continue;
+        }
+        __atomic_store_n(pn, p->next, __ATOMIC_RELEASE);
+        p->magic = 0;   /* (no submit names it any more) */
+        __atomic_sub_fetch(rs_counted(p->at), 1, __ATOMIC_RELAXED);
+        p->next = out, out = p;
+    }
+    ReleaseSRWLockExclusive(&rs_lock[b % RS_LOCKS].lock);
+    return out;
+}
+/* the copies let go, in that order; each waits for the submits made before (at: the last of them) */
+static SRWLOCK rs_gone_lock = SRWLOCK_INIT;
+static copy_prefix *rs_gone, *rs_gone_last;
+static uint64_t rs_gone_first = UINT64_MAX;
+static size_t rs_let_go(copy_prefix *list) {
+    if (!list) return 0;
+    const uint64_t after = rx_nvn_pushed() + held_count();   /* (held submits name them too) */
+    size_t n = 1;
+    copy_prefix *last = list;
+    for (last->at = after; last->next; last->at = after) last = last->next, n++;
+    AcquireSRWLockExclusive(&rs_gone_lock);
+    if (rs_gone) rs_gone_last->next = list;
+    else rs_gone = list, __atomic_store_n(&rs_gone_first, after, __ATOMIC_RELEASE);
+    rs_gone_last = last;
+    ReleaseSRWLockExclusive(&rs_gone_lock);
+    InterlockedAdd64(&rs_live, -(LONG64)n);
+    return n;
+}
+static void rs_collect(void) {   /* (those at the front that the replay is past: back to the pool, a hundred at a time at most) */
+    const uint64_t first = __atomic_load_n(&rs_gone_first, __ATOMIC_ACQUIRE);
+    if (first == UINT64_MAX) return;
+    const uint64_t done = rx_nvn_replayed();
+    if (done < first || !TryAcquireSRWLockExclusive(&rs_gone_lock)) return;
+    copy_prefix *p = rs_gone, *last = NULL;
+    for (int n = 0; rs_gone && rs_gone->at <= done && n < 100; n++) last = rs_gone, rs_gone = rs_gone->next;
+    if (last) last->next = NULL;
+    __atomic_store_n(&rs_gone_first, rs_gone ? rs_gone->at : UINT64_MAX, __ATOMIC_RELEASE);
+    ReleaseSRWLockExclusive(&rs_gone_lock);
+    if (!last) return;
+    while (p) {
+        copy_prefix *const next = p->next;
+        InterlockedAdd64(&copy_bytes, -(LONG64)p->bytes);
+        pool_put(p, (unsigned)p->cls);
+        p = next;
+    }
+}
+static void rs_release(uint64_t lo, uint64_t hi) {
+    rs_collect();
+    if (hi <= lo) return;
+    copy_prefix *out = NULL;
+    const uint64_t last = (hi - 1) >> 12;
+    if (last - (lo >> 12) >= REC_BUCKETS)   /* (every page's list once) */
+        for (unsigned b = 0; b < REC_BUCKETS; b++) out = rs_take(b, lo, hi, 0, out);
+    else
+        for (uint64_t page = lo >> 12; page <= last;) {
+            if (!__atomic_load_n(rs_counted(page << 12), __ATOMIC_RELAXED)) page = (page | 15) + 1;   /* (none in this 64 KB) */
+            else out = rs_take(rs_page(page << 12), lo, hi, 0, out), page++;
+        }
+    rs_let_go(out);
+}
+static size_t rs_sweep(void) {
+    static int off = -1;
+    if (off < 0) off = env_on("HOS_NVN_NO_SWEEP");
+    if (off) return 0;
+    static uint32_t next_slice;
+    const uint32_t from = __atomic_fetch_add(&next_slice, RS_SLICE, __ATOMIC_RELAXED);
+    copy_prefix *out = NULL;
+    for (uint32_t s = 0; s < RS_SLICE; s++) out = rs_take((from + s) % REC_BUCKETS, 0, 0, 1, out);
+    return rs_let_go(out);
+}
 NV(nvnCommandBufferAddControlMemory) {
     nvn_cmd *o = CB(P(0));
-    release_copies(U64(1), U64(1) + U64(2));
+    if (rs_on()) rs_release(U64(1), U64(1) + U64(2));
+    else release_copies(U64(1), U64(1) + U64(2));
     o->ctl = U64(1);
     o->ctl_size = U64(2);
     o->ctl_used = 0;
@@ -1701,7 +1867,7 @@ NV(nvnCommandBufferGetCommandMemoryFree) { const nvn_cmd *o = CB(P(0)); RET(o->g
 /* (longshot) The hand-off (on unless HOS_NVN_REC_HANDOFF=0): a finished recording that fills at least half of its
    command buffer's segment is not copied: the segment itself becomes the handle and the command buffer takes a fresh
    segment of the same size from the pool. EndRecording's copy of the recorded commands (flatten) was 2.8 % of the main
-   thread's time in the Market and 3.6 % in Hyrule Field by day (RTX 3090, 5900X; cpu-profile.md's candidate 4). The
+   thread's time in the Market and 3.6 % in the open field by day (RTX 3090, 5900X; cpu-profile.md's candidate 4). The
    segment keeps room for a copy's prefix at its start (rec_begin), so a recording handed off is laid out as flatten's
    copy is: prefix, then the commands, and freed the same way (its pool class in the prefix). Under half full it is
    copied as before: copies live until their control memory is added again (~40,000 to 80,000 at once), and a segment is
@@ -1767,7 +1933,14 @@ static uint8_t *rec_end(cmd_rec *r) {
     }
     const size_t n = r->seg ? (size_t)(r->cur - r->seg) - off : 0;
     const size_t cap = r->seg ? (size_t)(r->end - r->seg) : 0;
-    if (!off || (REC_PREFIX + n) * (rec_handoff_on() == 2 ? 4 : 2) < cap) return flatten(r->seg + off, n);
+    {   /* (CC1: what the next command buffer at this address starts with: this much, or half of what it was after a smaller one) */
+        uint8_t *const room = &seg_room[seg_room_at(r->owner)];
+        const unsigned took = pool_class(off + n + OP_RESERVE), was = __atomic_load_n(room, __ATOMIC_RELAXED), next = took >= was ? took : was - 1;
+        if (next != was) __atomic_store_n(room, (uint8_t)next, __ATOMIC_RELAXED);
+    }
+    /* (2026-12-23, TURBO10: one of 256 KB or more from a sixteenth of its block on. The frame's own, ~1 MB in a block of 4, was copied at the frame's end on the
+       thread everything waits for then: 0.12 ms) */
+    if (!off || (REC_PREFIX + n) * (n >= (256u << 10) && rs_on() ? 16 : rec_handoff_on() == 2 ? 4 : 2) < cap) return flatten(r->seg + off, n);
     unsigned got;
     uint8_t *fresh = (uint8_t *)pool_get(cap, &got, "native NVN: recording buffer");
     copy_prefix *pre = (copy_prefix *)r->seg;
@@ -1810,6 +1983,22 @@ NV(nvnCommandBufferEndRecording) {
     /* the copy is tied to the control memory position the console driver's descriptor would take */
     const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     o->ctl_used += 64;
+    uint64_t recording;
+    size_t swept = 0, live_copies = 0;
+    int report = 0;
+    if (rs_on()) {   /* (RS1) */
+        const int marked = o->ctl && o->ctl_used <= o->ctl_size;
+        if (marked) {
+            const uint64_t mark[2] = {COPY_MARK, (uint64_t)(uintptr_t)copy};
+            memcpy(gw(at, sizeof mark), mark, sizeof mark);
+        }
+        rs_add((copy_prefix *)copy - 1, o->ctl ? at : ~0ull, marked);
+        recording = (uint64_t)InterlockedIncrement64(&rs_made);
+        if (recording % SWEEP_EVERY == 0) swept = rs_sweep();
+        report = recording % 50000 == 0;
+        if (report || swept) live_copies = (size_t)__atomic_load_n(&rs_live, __ATOMIC_RELAXED);
+        goto listed;
+    }
     rec_node *n = (rec_node *)malloc(sizeof *n);
     n->ctl = o->ctl ? at : ~0ull;
     n->copy = copy;
@@ -1831,11 +2020,12 @@ NV(nvnCommandBufferEndRecording) {
     ncopies++;
     live_handle_add((uint64_t)(uintptr_t)copy);
     static uint64_t made;
-    const uint64_t recording = ++made;
-    const size_t swept = recording % SWEEP_EVERY == 0 ? sweep_overwritten_copies() : 0;
-    const int report = recording % 50000 == 0;
-    const size_t live_copies = (report || swept) ? ncopies : 0;
+    recording = ++made;
+    swept = recording % SWEEP_EVERY == 0 ? sweep_overwritten_copies() : 0;
+    report = recording % 50000 == 0;
+    live_copies = (report || swept) ? ncopies : 0;
     ReleaseSRWLockExclusive(&copy_lock);
+listed:
     if (report || swept) {
         /* stderr can block for hundreds of milliseconds. Other recorders and guests pinned to
            this thread's virtual core must be able to run while the line is being written. */
@@ -1867,6 +2057,11 @@ NV(nvnCommandBufferIsRecording) { RET(CB(P(0))->recording != 0); }
    beside a removal of the same handle (the game calling a recording whose control memory it is adding again) reads the copy's
    magic, which the removal cleared first; the copy itself is freed only once the replay passes the submits made before it */
 static void check_handle(uint64_t h) {
+    if (rs_on()) {   /* (RS1) */
+        if (h < 0x100000 || (h & 7) || ((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC)
+            die("command handle %#llx is not a live recording", (unsigned long long)h);
+        return;
+    }
     int live = live_handle_seen(h);
     if (!live) {
         AcquireSRWLockShared(&copy_lock);
@@ -1878,6 +2073,50 @@ static void check_handle(uint64_t h) {
 }
 /* a called recording is copied into the caller at the call (it is complete now; the game may retire it before the
    caller is submitted) */
+/* (2026-12-23, TURBO10 / CC1) A recording called is read where another thread made it, or where it has lain since the area was loaded: its first line was a miss of ~150 ns
+   and the next few as much together, some 600 times a frame (turbo9's samples: 0.23 ms a frame on the main thread, 0.12 on each worker, both in the part of the
+   frame that is waited for). They are fetched ahead of the copies:
+   - several handles at once (the lists the workers made, called by the main thread): their first lines eight ahead, then the lines their sizes name two ahead;
+   - one at a time (the game's display lists, a few for each material): the two that came after this one last time, by a table of who followed whom. The same lists
+     come in the same order frame after frame. A wrong guess, or one whose memory was given back since, fetches a line nobody reads: a fetch never faults.
+   HOS_NVN_CALL_AHEAD=0: as before */
+#define CALL_NEXT 4096u
+static uint64_t *call_next;
+static unsigned call_next_at(uint64_t h) { return (unsigned)((h >> 4) * 0x9E3779B97F4A7C15ull >> 52); }
+static inline void fetch_lines(uint64_t at, unsigned n) {
+    for (unsigned i = 0; i < n; i++) __builtin_prefetch((const void *)(uintptr_t)(at + 64ull * i), 0, 3);
+}
+static inline int handle_like(uint64_t h) { return h >= 0x100000 && !(h & 7); }
+static void call_ahead(const uint64_t *h, int n, int i) {   /* (the handle at i of n is about to be copied) */
+    if (n > 1) {
+        if (!i)
+            for (int k = 1; k < 8 && k < n; k++) fetch_lines(h[k] - sizeof(copy_prefix), 2);
+        if (i + 8 < n) fetch_lines(h[i + 8] - sizeof(copy_prefix), 2);
+        for (int k = i ? i + 2 : i; k <= i + 2 && k < n; k++)
+            if (handle_like(h[k])) {
+                const uint64_t b = ((const copy_prefix *)(uintptr_t)h[k] - 1)->bytes;
+                fetch_lines(h[k] + 16, (unsigned)(b > 2048 ? 32 : b / 64));   /* (past 2 KB the processor's own look-ahead has it) */
+            }
+        return;
+    }
+    static __thread uint64_t last;
+    uint64_t *t = __atomic_load_n(&call_next, __ATOMIC_ACQUIRE);
+    if (!t) {
+        uint64_t *none = NULL;
+        t = (uint64_t *)hos_xcalloc(CALL_NEXT, sizeof *t, "native NVN: recordings called in turn");
+        if (!__atomic_compare_exchange_n(&call_next, &none, t, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) free(t), t = none;
+    }
+    if (last) {
+        uint64_t *was = &t[call_next_at(last)];
+        if (__atomic_load_n(was, __ATOMIC_RELAXED) != h[0]) __atomic_store_n(was, h[0], __ATOMIC_RELAXED);
+    }
+    last = h[0];
+    const uint64_t a = __atomic_load_n(&t[call_next_at(h[0])], __ATOMIC_RELAXED);
+    if (!a) return;
+    fetch_lines(a - sizeof(copy_prefix), 3);
+    const uint64_t b = __atomic_load_n(&t[call_next_at(a)], __ATOMIC_RELAXED);
+    if (b) fetch_lines(b - sizeof(copy_prefix), 3);
+}
 static void inline_recording(nvn_cmd *o, uint64_t h) {
     check_handle(h);
     const copy_prefix *pre = (const copy_prefix *)(uintptr_t)h - 1;
@@ -1894,8 +2133,10 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
 }
 NV(nvnCommandBufferCallCommands) {
     const uint64_t *h = (const uint64_t *)PN(2, 8ull * (uint32_t)I(1));
+    const int ahead = call_ahead_on();
     for (int i = 0; i < I(1); i++) {
         if (nwatch_handles) watch_handle_called(c, h[i], "called");
+        if (ahead) call_ahead(h, I(1), i);
         inline_recording(CB(P(0)), h[i]);
     }
 }
@@ -1954,7 +2195,7 @@ NV(nvnCommandBufferWaitSync) {
     if (k <= 40 || k % 5000 == 0) hos_log("nvn: CommandBufferWaitSync #%ld (lr %#llx)", (long)k, (unsigned long long)c->x[30]);
 }
 /* (longshot) nvnCommandBufferPushComputeConstants(cmdbuf, int ?, offset, size, const void* data): compute push
-   constants, which NVN2 compute programs read from their driver bank (c0) after the workgroup counts. OoT pushes a
+   constants, which NVN2 compute programs read from their driver bank (c0) after the workgroup counts. The game pushes a
    colour matrix (0x40 bytes) for the shader that turns its movie's NV12 planes into RGBA. Copied at record time, as
    UpdateUniformBuffer; the replay keeps them in the compute state (vk_bank.cpp serves them). */
 NV(nvnCommandBufferPushComputeConstants) {
@@ -2014,7 +2255,7 @@ NV(nvnCommandBufferReportCounter) {
         r->type |= NVN_COUNTER_WRITTEN;
     }
 }
-/* (longshot) nvnCommandBufferClearBuffer(cmdbuf, BufferAddress dst, size_t size, uint32_t value): OoT's gameplay
+/* (longshot) nvnCommandBufferClearBuffer(cmdbuf, BufferAddress dst, size_t size, uint32_t value): the game's gameplay
    clears small GPU buffers (counters, 8 bytes) with it */
 NV(nvnCommandBufferClearBuffer) {
     nvn_p_clear_buf *r = REC(CB(P(0)), NOP_CLEAR_BUF, nvn_p_clear_buf);
@@ -2441,7 +2682,7 @@ static void clear_tex(Ctx *c, int is_uint) {
 NV(nvnCommandBufferClearTexture) { clear_tex(c, 0); }
 NV(nvnCommandBufferClearTextureui) { clear_tex(c, 1); }
 NV(nvnCommandBufferSetCopyRowStride) { REC(CB(P(0)), NOP_COPY_STRIDE, nvn_p_copy_stride)->stride = (int64_t)U64(1); }
-/* (longshot) the buffer stride between layers of a 3D / array copy; OoT sets 0 (tightly packed, the default the
+/* (longshot) the buffer stride between layers of a 3D / array copy; the game sets 0 (tightly packed, the default the
    replay assumes). A real stride is logged: the replay would need it. */
 NV(nvnCommandBufferSetCopyImageStride) {
     static int once;
@@ -2763,7 +3004,7 @@ NV(nvnWindowGetPresentInterval) { RET((uint32_t)((const nvn_win *)P(0))->interva
 /* the game picks its interval from its frame time; in real-time mode (nn_vi.c) frames are paced by our limiter */
 NV(nvnWindowSetPresentInterval) {
     nvn_win *o = (nvn_win *)P(0);
-    {   /* (OoT changes it several times a second: logged with a backtrace only the first times, it was a syscall-heavy cost) */
+    {   /* (the game changes it several times a second: logged with a backtrace only the first times, it was a syscall-heavy cost) */
         static int told;
         if (o->interval != I(1) && told++ < 6) hos_log("nvn: the game sets present interval %d -> %d", o->interval, I(1)), hos_backtrace();
     }
@@ -2828,7 +3069,7 @@ NV(nvnQueuePresentTexture) {
     hos_vi_native_presented(phases);
 }
 
-/* ---- NVN2 (mkw-recomp): what the NS2's NVN adds, as MKW uses it ---- */
+/* ---- NVN2 (mkw-recomp): what the original console's NVN adds, as MKW uses it ---- */
 
 /* program builders: {device, stage count, NVNshaderData* (16-byte entries)}; the program takes the stages at
    InitializeFromBuilder */

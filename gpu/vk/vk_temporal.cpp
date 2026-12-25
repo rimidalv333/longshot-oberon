@@ -1,9 +1,9 @@
-// (longshot) A temporal upscaler in place of OoT's gameplay upscale network: the frame chain (vk_temporal.h), shared by the
+// (longshot) A temporal upscaler in place of the game's gameplay upscale network: the frame chain (vk_temporal.h), shared by the
 // engines that draw with it, NVIDIA DLSS (vk_dlss.cpp), AMD FSR 4 (vk_fsr4.cpp) and Intel XeSS (vk_xess.cpp).
 // The chain is hckrman101's, from their NVIDIA DLSS (#841): the camera, the inputs pass, the actor motion and the jitter's
 // state, moved here from vk_dlss.cpp unchanged in what they do, so that DLSS and FSR share them.
 //
-// OoT has no temporal upscaler of its own: its scene is drawn at a lower size and a network of its own (the program
+// The game has no temporal upscaler of its own: its scene is drawn at a lower size and a network of its own (the program
 // fd029a317a9a4b94 at 3/4, another for each other share; one dispatch, cooperative matrices) scales it up, from the
 // square root of the scene's tonemapped colour, into the frame's B10G11R11 picture (before the HUD). Here that dispatch is replaced:
 //  - the scene's camera is taken from the draws into the scene's colour target: their vertex stage's uniform buffer 3
@@ -14,9 +14,9 @@
 //    vectors from the depth reprojected through the two cameras. The game has no motion vectors of its own (no velocity
 //    target: the scene pass draws into one B10G11R11 target, and its upscale network samples the colour alone),
 //    so that is the camera's motion, and what moves by itself would ghost. The scene camera's sub-pixel jitter
-//    (nx2/oot_jitter.py, while an engine draws) is read back from its projection, given to the engine and taken off the motion.
+//    (recomp/game_jitter.py, while an engine draws) is read back from its projection, given to the engine and taken off the motion.
 //  - actor motion (actor_motion, shaders/dlss_actor.vert): the skinned draws into the scene (vk_draw.cpp's skin_check:
-//    Link, the other characters, the animals, what the game animates with bones) are drawn again over that motion, each
+//    the hero, the other characters, the animals, what the game animates with bones) are drawn again over that motion, each
 //    vertex skinned with this frame's bones and the frame before's, so their pixels get their own motion. Their poses are
 //    copied on the GPU from where the game has them into two buffers that take turns; a pixel is the draw's where its depth is
 //    the scene's (within RX_VK_DLSS_ACTOR_TOL steps, default 64). What moves without bones (particles, water, foliage moved in
@@ -43,6 +43,7 @@
 #include "vk_temporal.h"
 
 #include <algorithm>
+#include <optional>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -51,6 +52,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -58,7 +60,10 @@
 #include "dlss_actor.h"
 #include "dlss_checks.h"
 #include "dlss_math.h"
+#include "auto_diag.h"    // (TURBO5, DIAG1)
+#include "note_queue.h"   // (TURBO5, AN1)
 #include "temporal_jitter.h"
+#include "turbo_switches.h"
 #include "upscaler_rows.h"
 #include "vk_dlss.h"
 #include "vk_draw.h"
@@ -168,7 +173,7 @@ struct Image {
 struct Camera {
     float current[16]{};      // (its view-projection)
     float projection[16]{};   // (its projection, jittered: FSR 3.1's depth constants, and DLSS Frame Generation's camera, vk_dlss.cpp dlss_fg_inputs)
-    float jitter[2]{};        // (the projection's offset of the picture's centre, in clip space: nx2/oot_jitter.py)
+    float jitter[2]{};        // (the projection's offset of the picture's centre, in clip space: recomp/game_jitter.py)
     float near_z = 0, far_z = 0, fov_y = 0;   // (its projection's, 0 when it is not a plain perspective one)
     uint32_t width = 0, height = 0;
     Texture* depth = nullptr;
@@ -193,7 +198,7 @@ struct State {
     bool dlaa_waiting = false;
     uint64_t dlaa_wait_frame = 0;
     Image color, depth, motion, output;
-    // (2026-12-03, LENS_FG1) Lazy before/after snapshots of OoT's Lens of Truth eye pass (0xd547af983903a518).
+    // (2026-12-03, LENS_FG1) Lazy before/after snapshots of the game's magic lens eye pass (0xd547af983903a518).
     Image lens_before, lens_after;
     VkDescriptorSetLayout lens_set = VK_NULL_HANDLE;
     VkPipelineLayout lens_layout = VK_NULL_HANDLE;
@@ -247,6 +252,7 @@ struct State {
     bool psycho_last = false; // A tone mapper or input encoding change discards temporal history.
     VkFormat history_input = VK_FORMAT_UNDEFINED;
     Camera cam;               // (this frame's, since the last upscale)
+    std::atomic<uint64_t> cam_seen{0};   // (TURBO5, CS1: cam's frame << 24 | its pixels while it is valid, else 0: read without the lock)
     // (the gameplay upscale's output, as last seen: the scene sizes the upscaler can take follow from it,
     // temporal_scene_size. Read on the game's draws without the lock)
     std::atomic<uint32_t> out_w{0}, out_h{0};
@@ -409,6 +415,7 @@ struct State {
     // upscale instead (not read at the draw, or RX_VK_DLSS_ACTOR_LIVE=1))
     uint64_t poses_read = 0, poses_copied = 0;
     int64_t actor_ns = 0;       // (the CPU's time in it, since the last status line)
+    int64_t actor_late_ns = 0;  // (TURBO5, AN1: and that of the notes' own thread)
     uint64_t status_draws = 0, status_frames = 0;   // (actor_draws and _frames at the last status line: temporal_status)
     uint64_t status_drawn = 0, status_passed = 0;   // (since the last status line: frames an engine drew, and frames a network
                                                     // of the upscale's shape ran without it (its scene not this frame's))
@@ -423,6 +430,13 @@ struct State {
     uint64_t asked = 0;       // (the frame an upscale last asked for an engine: temporal_idle)
     std::atomic<bool> holding{false};   // (an engine's state, images or frees still to do: temporal_idle has something to let go)
 };
+struct ActorNote {   // (TURBO5, AN1: a draw whose note is left to the notes' own thread: temporal_note_skinned_draw)
+    SkinnedDraw k;
+    uint64_t frame = 0;
+    bool rigid = false;
+};
+using ActorNotes = NoteQueue<ActorNote, 512>;
+std::atomic<ActorNotes*> actor_notes{nullptr};   // (made at the first draw left to it, for good)
 State& st() {
     // (never destroyed: Longshot leaves through ExitProcess / exit() with the device alive, and `dead` may still hold an
     // engine's state then (an FSR context), whose destructor would call into a library already gone)
@@ -474,7 +488,10 @@ void free_dead(bool all) {
     State& s = st();
     const uint64_t now = texture_frame_no(), done = vk_timeline_completed();
     for (size_t i = 0; i < s.dead.size();) {
-        if (all || (now - s.dead[i].frame > 4 && s.dead[i].value && done >= s.dead[i].value)) {
+        const bool past = now - s.dead[i].frame > 4 && s.dead[i].value && done >= s.dead[i].value;
+        if (all || past) {
+            std::optional<rec::DeadPast> safe;   // (TURBO6, DF1: the GPU has run what used it, so the recorder is past that too)
+            if (past) safe.emplace();
             s.dead[i].free();
             s.dead[i] = std::move(s.dead.back());
             s.dead.pop_back();
@@ -757,6 +774,13 @@ bool mblur_apply(VkCommandBuffer cmd, const float projection[16], bool flipped, 
     return true;
 }
 
+/// (2026-12-23, TURBO8 / FGC1) Where the copies of a frame's depth and motion are recorded (fsr3_inputs::publish_temporal: frame generation on the compute queue reads
+/// them beside the next frame's work): nowhere while no frames are made. They were two copies of the whole picture a frame for nothing. RX_VK_FG_COPIES=1: always
+VkCommandBuffer fg_copies(VkCommandBuffer cmd) {
+    static const bool always = getenv("RX_VK_FG_COPIES") && atoi(getenv("RX_VK_FG_COPIES")) != 0;
+    return always || framegen_on() ? cmd : VK_NULL_HANDLE;
+}
+
 /// The two passes' pipelines and the samplers, once (temporal_upscale stops trying when this fails)
 bool make_pipelines() {
     State& s = st();
@@ -1006,11 +1030,11 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection
     // first, or by draw order where that is as good, never further apart than the reach: dlss_actor::pair_by_place. Else
     // the same n-th draw of the model as before.
     // The reach is a speed, RX_VK_DLSS_ACTOR_REACH world units a second (default 60), times the time between the two poses,
-    // that time taken as 1/60 s at the least and 1/30 s at the most. It holds for a model drawn once (Link, Epona, a boss) too,
+    // that time taken as 1/60 s at the least and 1/30 s at the most. It holds for a model drawn once (the hero, the horse, a boss) too,
     // since a lone copy can be another one (a Gossip Stone drawn by the other model the frame before: this model's only
     // copy then is the next stone, 2.3 away), so it must not refuse an actor that really moved: as a distance a frame, a
     // hitch or a low base frame rate (frame generation from 30 fps) took actors past it and they lost their motion for that
-    // frame, ghosting the ones that move most. 60 a second is 1 a frame at 60 fps, and some ten times a running Link (about
+    // frame, ghosting the ones that move most. 60 a second is 1 a frame at 60 fps, and some ten times a running hero (about
     // 6 a second). The 1/30 s keeps the reach (2 at the default) under the stones' 2.3 after any gap: past it, draw order,
     // which wins whenever it pairs more copies, pairs a whole row with its neighbours (each stone's frame before the next
     // one's, once a stone changes model), and a lone stone takes its neighbour. The cost: across a gap longer than 1/30 s (a
@@ -1046,12 +1070,12 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection
         }
     auto& places = s.scratch_places;
     places.assign(skins.size() * 3, 0.0f);
-    // (2026-12-07, G10, RX_VK_DLSS_FADED_LINK=1) Detect near-camera alpha-blended skinned actors (faded Link in crawlspaces)
-    // so FSR 3.1 FI engages full FI_NEAR_GUARD / FI_OF_GUARD only on faded crawlspace frames while keeping G9 crisp on opaque Link.
-    static const bool faded_link_on = env_switch("RX_VK_DLSS_FADED_LINK") != 0;
+    // (2026-12-07, G10, RX_VK_DLSS_FADED_LINK=1) Detect near-camera alpha-blended skinned actors (faded hero in crawlspaces)
+    // so FSR 3.1 FI engages full FI_NEAR_GUARD / FI_OF_GUARD only on faded crawlspace frames while keeping G9 crisp on opaque hero.
+    static const bool faded_hero_on = env_switch("RX_VK_DLSS_FADED_LINK") != 0;
     float cam_pos[3]{}, cam_fwd[3]{};
     bool have_cam_pos = false;
-    if (faded_link_on && projection) {
+    if (faded_hero_on && projection) {
         float cur_unjit[16];
         std::memcpy(cur_unjit, cam.current, sizeof cur_unjit);
         dlss_math::unjitter(cur_unjit, cam.jitter);
@@ -1123,8 +1147,8 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection
             s.poses_read++;
         } else {
             // (this frame's pose, from where the game has it now: its bones, then its origin at the object's 0x40)
-            const BufferRef bones = gpu_buffer_bind(k.k.bones, (uint64_t)k.nbones * 48, false);
-            const BufferRef origin = gpu_buffer_bind(k.k.object + 0x40, 12, false);
+            const BufferRef bones = memory_co_read_bind(k.k.bones, (uint64_t)k.nbones * 48);   // (TURBO7, D3)
+            const BufferRef origin = memory_co_read_bind(k.k.object + 0x40, 12);
             if (!bones || !origin) {
                 if (diag_frame)
                     logf("vk: actor-diag f%llu prog=%016llx n=%d bsz=%llu SKIP bind_bones_origin",
@@ -1171,8 +1195,8 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection
             continue;
         }
         // (the vertices and indices where the game has them: its buffers as this recording binds them)
-        const uint64_t va = device_address(gpu_buffer_bind(k.k.vbuf, k.k.vsize, false));
-        const uint64_t ia = device_address(gpu_buffer_bind(k.k.ibuf, (uint64_t)k.k.count << k.k.itype, false));
+        const uint64_t va = device_address(memory_co_mesh_bind(k.k.vbuf, k.k.vsize));   // (TURBO7, D3)
+        const uint64_t ia = device_address(memory_co_mesh_bind(k.k.ibuf, (uint64_t)k.k.count << k.k.itype));
         if (!va || !ia || va % 4 || k.k.count <= 0 || k.k.itype < 0 || k.k.itype > 2) {
             if (diag_frame)
                 logf("vk: actor-diag f%llu prog=%016llx n=%d bv=%d bsz=%llu SKIP va_ia(va=%llx ia=%llx it=%d)",
@@ -1396,10 +1420,10 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection
                 c.then.push_back({{s.prev_rigids[j].place[0], s.prev_rigids[j].place[1], s.prev_rigids[j].place[2]}, nth});
                 c.key.push_back((uint64_t)j);
             }
-            // (2026-12-02, ACT6b) Guard against false cross-pairing between adjacent static scenery copies (e.g. Kokiri
+            // (2026-12-02, ACT6b) Guard against false cross-pairing between adjacent static scenery copies (e.g. The first forest
             // boulder clusters where RX_VK_OCC_QUERIES=1 / frustum / LOD drops one rock for 1 frame and pairs it with
             // its neighbor 1.2 m away -> 40-px tear across the static boulder in rocks.log / 22-51-41.mp4 frame 344):
-            // 1) Tight rigid reach (default 0.85 world units/frame = 25.5 u/s at 30 fps; ~4x Link's run speed, below boulder spacing).
+            // 1) Tight rigid reach (default 0.85 world units/frame = 25.5 u/s at 30 fps; ~4x the hero's run speed, below boulder spacing).
             // 2) Scale invariance (<=1% multi-copy, <=2% lone) + rotation continuity (dot >= 0.90 multi-copy / 0.85 lone on all 3 axes).
             // 3) 2-frame continuous motion gate for multi-copy models (blocks every 1-frame culling/LOD swap even between identical clones).
             static const float rigid_reach_cap = [] {
@@ -1452,8 +1476,8 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection
                     rn.moving = true;
                     if (multi && !rp.moving) continue;   // (multi-copy model: require 2 consecutive frames of motion)
                     if (at + 128 > kPoseBytes) break;
-                    const uint64_t va = device_address(gpu_buffer_bind(rn.k.vbuf, rn.k.vsize, false));
-                    const uint64_t ia = device_address(gpu_buffer_bind(rn.k.ibuf, (uint64_t)rn.k.count << rn.k.itype, false));
+                    const uint64_t va = device_address(memory_co_mesh_bind(rn.k.vbuf, rn.k.vsize));   // (TURBO7, D3)
+                    const uint64_t ia = device_address(memory_co_mesh_bind(rn.k.ibuf, (uint64_t)rn.k.count << rn.k.itype));
                     if (!va || !ia || va % 4 || rn.k.count <= 0 || rn.k.itype < 0 || rn.k.itype > 2) continue;
                     std::memcpy((uint8_t*)stage.map + at, rn.pose, 64);
                     std::memcpy((uint8_t*)stage.map + at + 64, rp.pose, 64);
@@ -1596,8 +1620,8 @@ int ptcl_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection,
     std::vector<char> prev_used(have_prev ? s.prev_ptcls.size() : 0, 0);
     std::vector<PtclGpu> items;
     items.reserve(std::min<size_t>(cur.size(), kMaxGpuPtcls));
-    // Pixel-exact delta = |post - pre| masks out all unmodified background/Link pixels, so a 12% height bounding ellipse
-    // cleanly encloses Poe souls, Navi wings, and Kokiri sprites without ever smearing non-particle pixels.
+    // Pixel-exact delta = |post - pre| masks out all unmodified background/hero pixels, so a 12% height bounding ellipse
+    // cleanly encloses ghost souls, the guide wings, and forest sprites without ever smearing non-particle pixels.
     const float max_rad = 0.12f * (float)rh;
     const float proj_x = std::fabs(projection[0]), proj_y = std::fabs(projection[5]);
     size_t matched = 0;
@@ -1606,7 +1630,7 @@ int ptcl_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection,
         if (p.depth != cam.depth) continue;
         // Match nearest previous particle with identical persistent (program, pidx, spawn_time) ID within 2.0 world units.
         // Newly-spawned / unmatched particles fall back to static-world reprojection at their true 3D depth so spinning the
-        // camera around short-lived flames/Poes/sprites still uses exact foreground depth parallax instead of background depth.
+        // camera around short-lived flames/ghosts/sprites still uses exact foreground depth parallax instead of background depth.
         int best_j = -1;
         float best_d2 = 4.0f;
         if (have_prev) {
@@ -1693,7 +1717,7 @@ int ptcl_motion(VkCommandBuffer cmd, const Camera& cam, const float* projection,
 }
 
 /// The bones a skinned draw's vertices use (the largest joint with a weight, plus one), read once a model; 0 when its
-/// buffers cannot be read. (2026-12-02, ACT4) Also detects 3-bone / 7-bone (and 2/6-bone) OoT meshes whose RGBA8 weight
+/// buffers cannot be read. (2026-12-02, ACT4) Also detects 3-bone / 7-bone (and 2/6-bone) the game meshes whose RGBA8 weight
 /// attribute pads unused trailing channel(s) with 0xFF (making raw weight sum = 2.00 and launching vertices +10 m off-screen),
 /// returning the matching kTriple / kPair / kNormWeight bits in *extra_fmt.
 uint32_t bones_used(const SkinnedDraw& k, uint32_t* extra_fmt = nullptr, const char** fail_why = nullptr) {
@@ -2065,11 +2089,18 @@ void temporal_lens_after(VkCommandBuffer cmd, Texture* color0, uint32_t level, u
     s.lens_after_frame = texture_frame_no();
     if (!s.lens_told) {
         s.lens_told = true;
-        logf("vk: lens fg: Lens of Truth eye pass (%ux%u, fmt %d) masked as stationary overlay for upscaler & FSR 3.1 FG "
+        logf("vk: lens fg: the magic lens eye pass (%ux%u, fmt %d) masked as stationary overlay for upscaler & FSR 3.1 FG "
              "(LENS_FG1; RX_VK_LENS_FG=0: off)", w, h, (int)color0->format);
     }
 }
 
+static float cam_forward[3];
+static uint64_t cam_forward_frame = 0;
+/// (TURBO8, FL1: the frame log's turns) The way the scene's camera looked when it was last taken, and in which present. The replay's thread
+bool temporal_camera_forward(float out[3], uint64_t* frame) {
+    std::memcpy(out, cam_forward, sizeof cam_forward), *frame = cam_forward_frame;
+    return cam_forward_frame != 0;
+}
 void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
                               uint64_t camera_size) {
     // (only a size the gameplay upscale's output can come from: 1 to 3 times smaller. A smaller target with a camera (the
@@ -2079,9 +2110,11 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
     if (!temporal_scene_format(color0->format) || (!temporal_wanted() && !temporal_off())) return;
     State& s = st();
+    const uint64_t now = texture_frame_no(), pixels = (uint64_t)width * height;
+    // (TURBO5, CS1: the same answer without the lock. Every draw into the scene asks, ~1,500 a frame, and all but the first are told no)
+    if (const uint64_t seen = s.cam_seen.load(std::memory_order_relaxed); seen && seen >> 24 == now && pixels <= (seen & 0xffffff)) return;
     std::lock_guard lk(s.mu);
-    const uint64_t now = texture_frame_no();
-    if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
+    if (s.cam.valid && s.cam.frame == now && pixels <= (uint64_t)s.cam.width * s.cam.height)
         return;   // (the largest one of the frame wins)
     float c[0x230 / 4];
     if (!memory_read_as_submitted(camera, c, sizeof c)) return;
@@ -2104,6 +2137,8 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.scene_format = color0->format;
     k.valid = true;
+    std::memcpy(cam_forward, k.current + 12, sizeof cam_forward), cam_forward_frame = now;   // (TURBO8, FL1: the view-projection's w row, the way the camera looks)
+    s.cam_seen.store(pixels < 1u << 24 ? now << 24 | pixels : 0, std::memory_order_relaxed);
 }
 
 bool temporal_scene_size(uint32_t width, uint32_t height) {
@@ -2159,13 +2194,23 @@ int temporal_status(char* b, size_t n) {
     if (engine) snprintf(feature, sizeof feature, ", its own %llu MB", (unsigned long long)(engine >> 20));
     char passed[64] = "";
     if (s.status_passed) snprintf(passed, sizeof passed, ", %llu left to the game's network", (unsigned long long)s.status_passed);
+    char late[160] = "";   // (TURBO5, AN1)
+    if (const ActorNotes* q = actor_notes.load(std::memory_order_acquire)) {
+        static uint64_t put0 = 0, back0 = 0, full0 = 0;
+        const auto c = q->counts();
+        const double f = frames ? (double)frames : 1.0;
+        snprintf(late, sizeof late, "; %.0f notes a frame left to their thread, %.3f ms there, %.0f taken back, its ring full %llu times",
+                 (c.put - put0) / f, s.actor_late_ns / 1e6 / f, (c.taken_back - back0) / f, (unsigned long long)(c.full - full0));
+        put0 = c.put, back0 = c.taken_back, full0 = c.full;
+        s.actor_late_ns = 0;
+    }
     snprintf(b, n, "; %s: %llu frames drawn%s, %llu made, jitter %+.3f %+.3f px%s, actor motion %llu draws in %llu "
-             "frames (%.3f ms CPU a frame; poses %llu read at the draw, %llu copied later, %llu still skipped, %llu rigid), its images %llu MB%s",
+             "frames (%.3f ms CPU a frame; poses %llu read at the draw, %llu copied later, %llu still skipped, %llu rigid%s), its images %llu MB%s",
              name_of(mode), (unsigned long long)s.status_drawn, passed, (unsigned long long)s.engines_made,
              s.status_jitter[0], s.status_jitter[1], s.status_motion ? "" : " (no motion)",
              (unsigned long long)draws, (unsigned long long)frames, frames ? s.actor_ns / 1e6 / (double)frames : 0.0,
              (unsigned long long)s.poses_read, (unsigned long long)s.poses_copied, (unsigned long long)s.actor_still_skipped,
-             (unsigned long long)s.actor_rigid_draws,
+             (unsigned long long)s.actor_rigid_draws, late,
              (unsigned long long)(own >> 20), feature);
     s.status_draws = s.actor_draws, s.status_frames = s.actor_frames, s.actor_ns = 0, s.status_drawn = s.status_passed = 0;
     s.poses_read = s.poses_copied = s.actor_still_skipped = s.actor_rigid_draws = s.actor_rigid_still = 0;
@@ -2189,7 +2234,7 @@ void temporal_idle() {
     if (!s.holding.load(std::memory_order_relaxed)) return;
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
-    // (LENS_FG1) Release Lens of Truth snapshot images once unequipped for > 300 frames (~5-10 s) so VRAM stays zero.
+    // (LENS_FG1) Release the magic lens snapshot images once unequipped for > 300 frames (~5-10 s) so VRAM stays zero.
     if ((s.lens_before.image || s.lens_after.image) && now > s.lens_after_frame + 300) {
         drop_image(s.lens_before);
         drop_image(s.lens_after);
@@ -2214,9 +2259,78 @@ void temporal_idle() {
     s.holding = !s.dead.empty();
 }
 
+// ---- (2026-12-22, TURBO5 / AN1) RX_VK_ACTOR_THREAD (on with RX_VK_TURBO=1; =0 off): the scene's actors noted on a thread of their own ----
+// Each draw of a thing that may move (a skinned one, and every plain one with an object block: ~500-2,500 a frame) has its pose read
+// from the game's memory, a line or two that the game's cores wrote and no one here had read, checked and kept for the upscale. That was
+// 0.8-1.3 ms a frame of the replay thread (the status line's "ms CPU a frame"), for nothing it needs before the upscale. The draw now
+// leaves its addresses in a short ring (note_queue.h) and a thread of its own reads them a moment later; the upscale, and the end of every
+// submission's recording (after which the game may go on to a new frame, note_value_recorded), do what is left. Only while the
+// replay reads the game's memory as it is (CO2, memory_live_reads) and no uniform update of the stream lies over what is to be read;
+// a draw that is not so is noted in place, after those before it
+namespace {
+bool note_read(bool direct, uint64_t addr, void* dst, uint64_t n) { return direct ? host->gpu_read(addr, dst, n) != 0 : ub_read(addr, dst, n); }
+void note_skinned_draw(const SkinnedDraw& k, uint64_t now, bool direct, bool helper);
+void note_rigid_draw(const SkinnedDraw& k, uint64_t now, bool direct, bool helper);
+void actor_note_work(const ActorNote& n, bool helper) {
+    if (n.rigid) note_rigid_draw(n.k, n.frame, true, helper);
+    else note_skinned_draw(n.k, n.frame, true, helper);
+}
+void actor_notes_main(ActorNotes* q) {
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk actors");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    // (next to the replay thread, as the recorder and the submits: the cores that share its cache and are not the game's)
+    if (host && host->reserved_cpus && (host->reserved_cpus() & 0xc00ull)) SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)0x300ull);
+    for (int idle = 0;;) {
+        idle = q->look() ? 0 : idle + 1;
+        std::this_thread::sleep_for(std::chrono::microseconds(idle < 120 ? 150 : idle < 400 ? 2000 : 10000));
+    }
+}
+bool actor_thread_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_ACTOR_THREAD");
+        return (e && *e ? !turbo::env_is_off(e) : turbo::on()) && env_switch("RX_VK_DLSS_ACTOR_LIVE") != 1;
+    }();
+    return on;
+}
+/// Whether the draw was left to the thread
+bool note_later(const SkinnedDraw& k, bool rigid) {
+    if (!actor_thread_on()) return false;
+    static std::atomic<bool> taken{false};
+    static thread_local int mine = -1;   // (the ring takes one thread's draws: the first's, the replay's)
+    if (mine < 0) {
+        mine = !taken.exchange(true);
+        if (mine) {
+            ActorNotes* q = new ActorNotes(actor_note_work);
+            actor_notes.store(q, std::memory_order_release);
+            std::thread(actor_notes_main, q).detach();
+            logf("vk: the scene's actors are noted on a thread of their own (AN1, RX_VK_ACTOR_THREAD)");
+        }
+    }
+    if (!mine) return false;
+    ActorNotes* q = actor_notes.load(std::memory_order_relaxed);
+    if (memory_live_reads() && !auto_diag::held(auto_diag::kActors) && ub_none_over(k.object, 0x4c) &&
+        (!k.bones || ub_none_over(k.bones, rigid ? 48 : std::min<uint64_t>(k.bones_size, 512 * 48)))) {
+        q->put({k, texture_frame_no(), rigid});
+        return true;
+    }
+    q->finish();
+    return false;
+}
+}  // namespace
+
+bool temporal_notes_threaded() { return actor_notes.load(std::memory_order_relaxed) != nullptr; }
+void temporal_notes_finish() {
+    if (ActorNotes* q = actor_notes.load(std::memory_order_acquire)) q->finish();
+}
+
 void temporal_note_skinned_draw(const SkinnedDraw& k) {
     static const bool off = env_switch("RX_VK_DLSS_ACTORS") == 0;
     if (off || !temporal_wanted() || !k.depth || !k.bones || k.bones_size < 48 || !k.object || k.object_size < 0x4c) return;
+    if (!note_later(k, false)) note_skinned_draw(k, texture_frame_no(), false, false);
+}
+
+namespace {
+void note_skinned_draw(const SkinnedDraw& k, uint64_t now, bool direct, bool helper) {
     State& s = st();
     const int64_t t0 = prof_now();   // (ACT6c: invariant RDTSC, 0 syscalls vs clock_gettime)
     // (the time this draw's actor motion costs, less the time it waited for the lock: another thread's work there is counted
@@ -2228,13 +2342,12 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
         s.mu.lock();
         waited += prof_now() - w;
     };
-    const auto spent = [&] { s.actor_ns += prof_now() - t0 - waited; };
-    // (2026-12-02, ACT2: OoT draws every skinned actor mesh twice per frame into 1746x982 c[122] d126 — prepass + main
+    const auto spent = [&] { (helper ? s.actor_late_ns : s.actor_ns) += prof_now() - t0 - waited; };
+    // (2026-12-02, ACT2: the game draws every skinned actor mesh twice per frame into 1746x982 c[122] d126 — prepass + main
     // forward pass — with identical vbuf/ibuf/count/base_vertex/object/bones and only a different program hash (50.5-50.8%
     // duplicate draws & skinned triangles in 61.log/62.log). Deduplicate multi-pass redraws before ub_read() and omit program
     // from the model key so meshes also stay paired across material shader switches. RX_VK_DLSS_ACTOR_DEDUP=0 reverts.)
     static const bool dedup = env_switch("RX_VK_DLSS_ACTOR_DEDUP") != 0;
-    const uint64_t now = texture_frame_no();
     const uint64_t model = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, dedup ? 0ull : k.program, 0);
     // (ACT5: O(1) dedup hash over the exact 7 identity fields; exact field match verified on s.skins[idx])
     const auto dedup_key = [&]() -> uint64_t {
@@ -2269,7 +2382,7 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
         take();
         std::lock_guard lk(s.mu, std::adopt_lock);
         if (dedup && !s.skins.empty() && is_dup_locked()) return spent();
-        // (only the bones its vertices use are taken; 2026-12-02, ACT1: raised cap 280 -> 512 because Adult Link's
+        // (only the bones its vertices use are taken; 2026-12-02, ACT1: raised cap 280 -> 512 because the grown hero's
         // bone palette is 13488 bytes = 281 bones and three of his sub-meshes use R16UI joint indices > 255.
         // 2026-12-02, ACT3: never permanently cache bones_used()==0 in model_bones, and fall back to the full palette
         // size when bones_used() fails so a streaming/bounds glitch never drops an actor mesh for the whole session.
@@ -2320,7 +2433,7 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
     bool read = false;
     if (!live) {
         pose.resize(16 + (size_t)nbones * 48);
-        read = ub_read(k.object + 0x40, pose.data(), 12) && ub_read(k.bones, pose.data() + 16, (uint64_t)nbones * 48);
+        read = note_read(direct, k.object + 0x40, pose.data(), 12) && note_read(direct, k.bones, pose.data() + 16, (uint64_t)nbones * 48);
     }
     take();
     std::lock_guard lk(s.mu, std::adopt_lock);
@@ -2372,12 +2485,18 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
     }
     spent();
 }
+}  // namespace
 
 void temporal_note_rigid_draw(const SkinnedDraw& k) {
     static const bool off = env_switch("RX_VK_DLSS_ACTORS") == 0 || env_switch("RX_VK_DLSS_ACTOR_RIGID") == 0;
     if (off || !temporal_wanted() || !k.depth || !k.object || k.object_size < 0x4c) return;
+    if (!note_later(k, true)) note_rigid_draw(k, texture_frame_no(), false, false);
+}
+
+namespace {
+void note_rigid_draw(const SkinnedDraw& k, uint64_t now, bool direct, bool helper) {
     State& s = st();
-    const int64_t t0 = prof_now();   // (ACT6c: invariant RDTSC; avoids ~5,000 clock_gettime syscalls/frame in Kokiri)
+    const int64_t t0 = prof_now();   // (ACT6c: invariant RDTSC; avoids ~5,000 clock_gettime syscalls/frame in the first forest)
     int64_t waited = 0;
     const auto take = [&] {
         if (s.mu.try_lock()) return;
@@ -2385,8 +2504,7 @@ void temporal_note_rigid_draw(const SkinnedDraw& k) {
         s.mu.lock();
         waited += prof_now() - w;
     };
-    const auto spent = [&] { s.actor_ns += prof_now() - t0 - waited; };
-    const uint64_t now = texture_frame_no();
+    const auto spent = [&] { (helper ? s.actor_late_ns : s.actor_ns) += prof_now() - t0 - waited; };
     // Deduplicate prepass + main pass (and previously-skipped static identity chunks via UINT16_MAX) before ub_read().
     uint64_t dh = (uint64_t)(uintptr_t)k.depth ^ (k.vbuf * 0x9e3779b97f4a7c15ull) ^ (k.ibuf * 0xbf58476d1ce4e5b9ull) ^
                   (k.object * 0x94d049bb133111ebull) ^ ((uint64_t)(uint32_t)k.count << 32) ^
@@ -2438,7 +2556,7 @@ void temporal_note_rigid_draw(const SkinnedDraw& k) {
         if (s.rigid_tab_frame == now && s.rigids.size() >= 2048) return spent();
     }
     float u1[19]{};   // (76 bytes: 0x00..0x2F = 3x4 row-major matrix, 0x40..0x4B = grid origin xyz)
-    if (!ub_read(k.object, u1, sizeof u1)) return;
+    if (!note_read(direct, k.object, u1, sizeof u1)) return;
     float mat[12];
     std::memcpy(mat, u1, sizeof mat);
     const float orig[3] = {u1[16], u1[17], u1[18]};
@@ -2456,7 +2574,7 @@ void temporal_note_rigid_draw(const SkinnedDraw& k) {
             return spent();
         }
         float bm[12];
-        if (!ub_read(k.bones, bm, sizeof bm)) return;
+        if (!note_read(direct, k.bones, bm, sizeof bm)) return;
         std::memcpy(mat, bm, sizeof mat);
     }
     // Sanity-check: finite origin & matrix, reasonable bounds, non-degenerate 3x3 basis.
@@ -2504,6 +2622,7 @@ void temporal_note_rigid_draw(const SkinnedDraw& k) {
     insert_dedup_locked(new_idx);
     spent();
 }
+}  // namespace
 
 void temporal_ptcl_before(VkCommandBuffer cmd, Texture* color0, uint32_t level, uint32_t layer,
                           void (*end_pass_fn)(VkCommandBuffer)) {
@@ -2567,7 +2686,7 @@ void temporal_note_ptcl_draw(const PtclDraw& pd) {
         note_fail("c14_scale");
         return;
     }
-    // (Divided-instance shaders like poe_21ad3cb6c847cbb5 divide InstanceIndex by 8 so ssbo2 holds inst/8 entries;
+    // (Divided-instance shaders like ghost_21ad3cb6c847cbb5 divide InstanceIndex by 8 so ssbo2 holds inst/8 entries;
     // clamp to ssbo2_size / 16 and cap to 32 per draw / 128 per frame to keep replay-thread CPU cost negligible.)
     const int n = std::min<int>(pd.instances, std::min<int>(32, (int)(pd.ssbo2_size / 16)));
     if (n <= 0) {
@@ -2618,12 +2737,12 @@ void temporal_note_ptcl_draw(const PtclDraw& pd) {
         if (!used_ssbo && !c14_ok) continue;
         float wx = 0.0f, wy = 0.0f, wz = 0.0f;
         if (used_ssbo) {
-            // FOLLOW_TYPE_NONE (cb=0xe001, 7/7 Poe shaders): per-particle 3x4 row-major spawn matrix at ssbo1+0x10..0x3F.
+            // FOLLOW_TYPE_NONE (cb=0xe001, 7/7 ghost shaders): per-particle 3x4 row-major spawn matrix at ssbo1+0x10..0x3F.
             wx = px * pblk[4] + py * pblk[5] + pz * pblk[6] + pblk[7];
             wy = px * pblk[8] + py * pblk[9] + pz * pblk[10] + pblk[11];
             wz = px * pblk[12] + py * pblk[13] + pz * pblk[14] + pblk[15];
         } else {
-            // FOLLOW_TYPE_ALL (cb=0x6001, Navi etc.): column-major emitter mat4 in c14[0..15].
+            // FOLLOW_TYPE_ALL (cb=0x6001, the guide etc.): column-major emitter mat4 in c14[0..15].
             wx = px * c14[0] + py * c14[4] + pz * c14[8] + c14[12];
             wy = px * c14[1] + py * c14[5] + pz * c14[9] + c14[13];
             wz = px * c14[2] + py * c14[6] + pz * c14[10] + c14[14];
@@ -2676,7 +2795,7 @@ bool stretch(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImage
     } else {
         note_output(out, out_level);
     }
-    s.cam.valid = false;   // (each frame's own camera)
+    s.cam.valid = false, s.cam_seen.store(0, std::memory_order_relaxed);   // (each frame's own camera)
     if (!make_pipelines() || (rgba && !make_rgba_stretch())) {
         static bool told = false;
         if (!told) told = true, logf("vk: upscaler: Off: its shader was not made: the game's upscale runs");
@@ -2717,6 +2836,7 @@ bool stretch(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImage
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                       VkImageView out_view, uint32_t out_level) {
     const int mode = temporal_mode();
+    temporal_notes_finish();   // (TURBO5, AN1: before the lock, which the notes take too)
     if (mode == ur::GAME) return temporal_off() && stretch(cmd, key, known, in, in_view, out, out_view, out_level);
     State& s = st();
     std::lock_guard lk(s.mu);
@@ -2739,7 +2859,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     free_dead(false);
     if (known && in && out && temporal_colour_pair(in->format, out->format)) note_output(out, out_level);
     const Camera cam = s.cam;
-    s.cam.valid = false;   // (each frame's own camera)
+    s.cam.valid = false, s.cam_seen.store(0, std::memory_order_relaxed);   // (each frame's own camera)
     struct SkinsDone {     // (the skinned draws, each frame's own too: actor_motion takes them, or they go here)
         State& s;
         ~SkinsDone() { s.skins.clear(); s.rigids.clear(); s.reset_rigid_tab(); }
@@ -2936,7 +3056,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     // (2026-12-07, G1/G11, RX_VK_DLSS_PARTICLES=1) nn::vfx particle motion + depth over the scene's motion & depth.
     const int ptcls = ptcl_motion(cmd, cam, projection, previous, rw, rh, in, in_view, motion, fsr_flip);
     if (ptcls) full_barrier(cmd);
-    // (2026-12-03, LENS_FG1) If OoT's Lens of Truth eye pass drew this frame, stamp zero motion and near-plane depth
+    // (2026-12-03, LENS_FG1) If the game's magic lens eye pass drew this frame, stamp zero motion and near-plane depth
     // onto the modified ring/sparkle pixels so the upscaler & FSR 3.1 FI lock the eye cleanly without ghost rings.
     if (s.lens_before_frame == now && s.lens_after_frame == now && s.lens_before.view && s.lens_after.view &&
         make_lens_pipeline()) {
@@ -3033,7 +3153,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     if (fsr3_inputs::share_with_temporal() && (fsr3fi::frames_wanted() || fsr3_inputs::fg_wanted()) && has_fsr_cam &&
         iw == rw && ih == rh && s.depth.view && s.motion.view) {
         fsr3_inputs::publish_temporal(s.color.view, s.depth.view, s.depth.image, s.motion.view, s.motion.image, rw, rh,
-                                      f.jitter, fsr_cam, reset, now, cmd, reset_reason, cut_val, s.faded_near_actor);
+                                      f.jitter, fsr_cam, reset, now, fg_copies(cmd), reset_reason, cut_val, s.faded_near_actor);
         if (motion) fsr3_inputs::publish_reprojection(pc.reproject, cam.jitter);   // (LSG2)
     } else if (motion && (fsr3fi::frames_wanted() || fsr3_inputs::fg_chain_wanted()) && f.motion.image) {
         const bool took = fsr3_inputs::take_motion(cmd, f.motion.image, rw, rh);
@@ -3065,7 +3185,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     }
     if (s.told_first != engine.e) {
         s.told_first = engine.e;
-        logf("vk: %s draws OoT's upscale: %ux%u -> %ux%u%s", name_of(mode), rw, rh, ow, oh,
+        logf("vk: %s draws the game's upscale: %ux%u -> %ux%u%s", name_of(mode), rw, rh, ow, oh,
              show_motion ? " (its motion shown)" : "");
     }
     return true;

@@ -51,8 +51,11 @@ Keep **your DLL to yourself**: it is not part of this project and must not be sh
 - **A new implementation for this renderer** (`gpu/vk/vk_lossless.cpp`). The DLL's shaders are taken out of it at start-up
   and their steps are written as a list, from which the order, the GPU barriers and the memory are worked out. Steps that
   do not depend on each other run side by side: 100 steps in 42 groups.
-- **Async compute.** The frame is made on the PS5's async compute queue, beside the game's own rendering. It costs about
-  as much GPU time as FSR 3.1's frame interpolation (4.4 to 4.8 ms on the console, against 4.6).
+- **What it costs.** A made frame takes 5.1 ms of GPU time at 2560x1440 with LSFG 4 on the console, 2.1 ms with FSR 3.1.
+  Up to 4.0.2 it was 12.8 and 5.5. Lossless Scaling's own steps are cheap, 2.7 ms of it; most was this project's own work around
+  them: the guide that keeps the hero whole, the tracking of the HUD's pieces and the fades' fit. Those are written anew for
+  the way the GPU reads memory, with the same result to the bit (`RX_VK_FG_LEAN=0`: as before). A made frame's time adds to
+  the game's: the PS5 driver does not run its compute queue beside the graphics yet.
 - **No memory wasted on switching.** About 50 MB of pictures at 1080p. Only the maker in use keeps its memory: FSR 3.1's
   images (about 87 MB) are let go once Lossless has taken over, and the other way round.
 - **The HUD stays out of it.** The frame is made from the 3D without its HUD, and the HUD is laid over whole, so hearts,
@@ -62,19 +65,19 @@ Keep **your DLL to yourself**: it is not part of this project and must not be sh
 
 - **The still world held straight in camera turns.** While the camera moves, walls, columns and steps are placed by the
   game's own camera and depth instead of being guessed. They no longer bend or wobble.
-- **Link and other characters held to their own motion.** A character's outline and place halfway between two frames come
+- **The hero and other characters held to their own motion.** A character's outline and place halfway between two frames come
   from the motion the game gives it. What lies behind is taken from the one frame that shows it, which ended the second,
-  half-transparent Link beside the real one.
+  half-transparent hero beside the real one.
 - **Objects close to the camera.** Tree trunks, gravestones and statues left a ghost at their edges when the camera moved
   past them. The depth of the frame before is now kept, so what a near object hides in one frame is taken from the other.
 - **180 degree turns.** A snap turn moves the picture by up to a third of its width between two game frames, too far to
-  follow by looking at it. Link turned see-through, stood beside himself, and his shield seemed to judder. These few
-  frames are now built from the game's motion and depth alone, so Link and his shield stay whole and the turn stays at 60.
-- **Navi's glow** moves with her instead of staying behind on the world.
+  follow by looking at it. The hero turned see-through, stood beside himself, and his shield seemed to judder. These few
+  frames are now built from the game's motion and depth alone, so the hero and his shield stay whole and the turn stays at 60.
+- **The guide's glow** moves with her instead of staying behind on the world.
 - **Lock-on darkening.** The darkened edges of the screen while a target is locked no longer break off at the sides when
   the camera moves.
 - **Close to the camera and in crawl holes** (4.0.2, `JL1`). When the camera comes close, the game fades out what would fill
-  the screen (Link's head, the walls and roots of a hole he crawls through) but still writes it into its depth and motion. The
+  the screen (the hero's head, the walls and roots of a hole he crawls through) but still writes it into its depth and motion. The
   guide moved the stone you see by the motion of what you don't: shards and a strong jelly. It now checks the game's motion
   against the two pictures themselves, in the light of the place, and leaves what doesn't fit to Lossless Scaling; close to the
   camera, the game's motion is taken only where the pictures show it. Normal play keeps the guide as before.
@@ -203,6 +206,7 @@ Nothing needs to be changed. These lines can be added to `longshot_env.txt` for 
 | `RX_VK_LOSSLESS_MODE=light` | 3.1's lighter shader set: less GPU time, a little more ghosting (LSFG 4 has one set) |
 | `RX_VK_LOSSLESS_FLOW=0.75` | The size the motion is searched at, 0.25 to 1. Built in: 3.1 full size at 1080p, 0.75 at 1440p; LSFG 4 0.75 at 1080p, 0.5 at 1440p |
 | `RX_VK_LOSSLESS_GUIDE=0` | Lossless Scaling's frames exactly as it makes them, without the guide |
+| `RX_VK_FG_LEAN=0` | The guide, the HUD's tracking and the fades' fit as up to 4.0.2: the same picture, several ms more of GPU time |
 | `RX_VK_FG_LSG4=0` | Without the fixes for near objects, the lock-on darkening and the speech bubbles |
 | `RX_VK_FG_LSG5=0` | Without the 180 degree turn fix |
 | `RX_VK_LOSSLESS_TRUST=0` | Without the close-up and crawl hole fix (4.0.2) |
@@ -216,7 +220,7 @@ Nothing needs to be changed. These lines can be added to `longshot_env.txt` for 
 
 - **2x only:** one made frame between each two of the game's.
 - **A made frame is still a guess.** Very fast movement close to the camera can show small faults at edges, and a few stray
-  pixels around Link are possible in the fastest part of a 180 degree turn.
+  pixels around the hero are possible in the fastest part of a 180 degree turn.
 - **The Upscaler stays on AMD FSR 3.1** (the shipped setting). It is what provides the depth and character motion the guide
   needs.
 

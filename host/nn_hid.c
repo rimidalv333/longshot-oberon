@@ -146,7 +146,7 @@ static void mouse_look_tick(void) {
     if (fabs(look_x) < 1e-6 && fabs(look_y) < 1e-6) look_x = look_y = 0;
 }
 
-/* (host/oot_menu.c) A drag of the free mouse in the game's own menus (the map, the tapestry): panned as
+/* (host/game_menu.c) A drag of the free mouse in the game's own menus (the map, the tapestry): panned as
    the camera's mouse is (mouse_look_move, mouse_look_tick: the same sensitivity, least deflection and decay), on the
    left stick (right = 0: the map's and the tapestry's pan) or the right (1: Key Items' stones turned). The pixels it
    moved (y up) come from the game's thread; the read takes them. The camera's 0.03 a count is for raw counts, several
@@ -375,8 +375,8 @@ static void live_input(void) {
                 if (!strncmp(line, "!rdoc", 5)) rx_request_rdoc_capture(atoi(line + 5));
                 void rx_flash_dark_arm(void);   /* (as !dump): armed RX_FLASH_DARK_DUMP (RX_FLASH_DARK_AFTER=-1) */
                 if (!strncmp(line, "!flasharm", 9)) rx_flash_dark_arm();
-                extern volatile int hos_oot_live_action;   /* host/hos_main.c: "!cheat <action>", as the Cheats page sends */
-                if (!strncmp(line, "!cheat ", 7)) __atomic_store_n(&hos_oot_live_action, atoi(line + 7), __ATOMIC_RELAXED);
+                extern volatile int hos_game_live_action;   /* host/hos_main.c: "!cheat <action>", as the Cheats page sends */
+                if (!strncmp(line, "!cheat ", 7)) __atomic_store_n(&hos_game_live_action, atoi(line + 7), __ATOMIC_RELAXED);
                 void hos_bind(int set, int button, int slot, int code);   /* "!bind <HOS_SW_*> <HOS_PAD_*>", as the Controls page */
                 int bind_b = -1, bind_pad = -2;
                 if (!strncmp(line, "!bind ", 6) && sscanf(line + 6, "%d %d", &bind_b, &bind_pad) == 2 &&
@@ -440,7 +440,7 @@ static int parse_presses(const char *s, int64_t base_ms, int live) {
     return got;
 }
 
-/* the host's own presses and stick (host/oot_menu.c: the game's menus' mouse), below: taken with the script's */
+/* the host's own presses and stick (host/game_menu.c: the game's menus' mouse), below: taken with the script's */
 static void host_taps(void);
 static void host_stick_read(int32_t stick[4]);
 static void host_drag_read(int32_t stick[4]);   /* (above) */
@@ -462,7 +462,7 @@ static void scripted_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) 
     host_drag_read(stick);
 }
 
-/* (host/oot_menu.c) presses from the host, in the script's syntax ("0:A/100"), from now: the game's pause
+/* (host/game_menu.c) presses from the host, in the script's syntax ("0:A/100"), from now: the game's pause
    menu's clicks. Any thread; the next read takes them */
 static SRWLOCK tap_lock = SRWLOCK_INIT;
 static char tap_text[256];
@@ -514,7 +514,7 @@ static void stick_max(int32_t stick[4], const int32_t v[4]) {
    longshot_options.ini in the user folder (host/options_path.c) when it has them: pad_<button>=<position>[,<position>] (HOS_PAD_*, -1 none) and
    key_<button>=<key code>,<key code> (Windows key codes, 0 none), <button> one of bind_names. Read once, at the
    first use; what the file leaves out keeps its default. Keys only, after the Switch's buttons (HOS_KEY_*): the left
-   stick's and the camera's directions, and Walk; the ocarina's five note controls take a gamepad input too.
+   stick's and the camera's directions, and Walk; the flute's five note controls take a gamepad input too.
    A key can be a mouse button (1 2 4 5 6: left, right, middle, 4, 5), which counts
    only while the mouse is captured ---- */
 static const char *const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus",
@@ -548,7 +548,7 @@ static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static int pad_bind[HOS_KEY_N][2];
 static volatile LONG key_bind[HOS_KEY_N][2];   /* (the menu changes them as the game reads them) */
 
-/* ---- (longshot) the ocarina's five note controls, driven by the wait flag nx2/oot_patches.py's patch sets ---- */
+/* ---- (longshot) the flute's five note controls, driven by the wait flag recomp/game_patches.py's patch sets ---- */
 volatile uint64_t hos_oc_note_bits;
 volatile int hos_oc_wait;
 volatile int hos_oc_last_kind;
@@ -649,7 +649,7 @@ int hos_binding(int set, int button, int slot) {
 }
 /* A gamepad input already bound to a slot trades places with the input being replaced; into an empty slot it is
    taken only from a button that keeps another gamepad input (no button left without one). A key moved to a slot
-   is taken from the others. The ocarina's note rows are outside both rules: they take nothing and are not taken
+   is taken from the others. The flute's note rows are outside both rules: they take nothing and are not taken
    from, so one input can be a note and its other control at once (the note wait consumes it as a note, oc_notes) */
 void hos_bind(int set, int button, int slot, int code) {
     binds_load();
@@ -728,10 +728,10 @@ void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {
 static volatile int xinput_pads_now;   /* (pads_read: the controllers XInput has, while it is polled) */
 int hos_xinput_pads(void) { return xinput_pads_now; }   /* (host/prompts.c: Auto's face) */
 
-/* ---- Sprint (host/oot_sprint.c; Longshot #1929-#2168, ported 2026-11-24 for the PS5, which has no Controls tab): L3 is
+/* ---- Sprint (host/game_sprint.c; Longshot #1929-#2168, ported 2026-11-24 for the PS5, which has no Controls tab): L3 is
    Sprint's, the game's own fast run (the dash input), not the game's LS. HOS_SPRINT=0: off, L3 is LS again as before.
-   HOS_SPRINT_TOGGLE=0: Link sprints while L3 is held; on (the default, as upstream): a press starts it, the next press or
-   Link's state ends it (he stops, attacks, targets, talks...). A press of L3 that begins outside gameplay (a conversation,
+   HOS_SPRINT_TOGGLE=0: the hero sprints while L3 is held; on (the default, as upstream): a press starts it, the next press or
+   the hero's state ends it (he stops, attacks, targets, talks...). A press of L3 that begins outside gameplay (a conversation,
    where LS hides the text box) is handed to the game as LS for as long as it is held, and starts no sprint ---- */
 static int sprint_setting(int toggle) {
     static int on = -1, tog = -1;
@@ -739,14 +739,14 @@ static int sprint_setting(int toggle) {
         const char *v = getenv("HOS_SPRINT"), *t = getenv("HOS_SPRINT_TOGGLE");
         tog = !(t && t[0] == '0'), on = !(v && v[0] == '0');
         hos_log("input: Sprint %s%s", on ? "on L3" : "off (HOS_SPRINT=0): L3 is the game's LS",
-                on ? (tog ? ", a press starts it and the next or Link's state ends it (HOS_SPRINT_TOGGLE=0: while held)"
+                on ? (tog ? ", a press starts it and the next or the hero's state ends it (HOS_SPRINT_TOGGLE=0: while held)"
                           : ", while held (HOS_SPRINT_TOGGLE=0)") : "");
     }
     return toggle ? tog : on;
 }
 static volatile int sprint_pad_down;   /* (pads_read: L3 held at the last read of the pads, Sprint on) */
 uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle, int reset, int blocked);
-enum { SPRINT_BLOCKED = 1, SPRINT_AWAY = 2, SPRINT_PAUSE = 4 };   /* (its blocked: host/oot_sprint.c's) */
+enum { SPRINT_BLOCKED = 1, SPRINT_AWAY = 2, SPRINT_PAUSE = 4 };   /* (its blocked: host/game_sprint.c's) */
 
 volatile int hos_dump_pad_presses;   /* (DP1: pads_read counts the L1 + R1 + R3 chord's presses) */
 static void pads_read(uint64_t *buttons, int32_t stick[4]) {
@@ -850,7 +850,7 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
     const uint64_t chord = 1ULL << HOS_PAD_BACK | 1ULL << HOS_PAD_START;
     if ((raw & chord) == chord) raw &= ~chord;
     pad_raw_game = raw;
-    /* (Sprint: L3 is Sprint's, not bound to the game's LS; npad_states hands it to host/oot_sprint.c) */
+    /* (Sprint: L3 is Sprint's, not bound to the game's LS; npad_states hands it to host/game_sprint.c) */
     const int sprint = sprint_setting(0);
     __atomic_store_n(&sprint_pad_down, sprint && (raw >> HOS_PAD_LSTICK & 1), __ATOMIC_RELAXED);
     const uint64_t b = bound_pad_buttons(sprint ? raw & ~(1ULL << HOS_PAD_LSTICK) : raw);
@@ -893,7 +893,7 @@ static int bound_down(int i, int mouse) {
     for (int k = 0; k < 2; k++) {
         const int vk = (int)key_bind[i][k];
         if (vk <= 0) continue;
-        if (oc_consumed_keys[vk]) continue;   /* (drives an ocarina note this frame, not this control: oc_notes) */
+        if (oc_consumed_keys[vk]) continue;   /* (drives a flute note this frame, not this control: oc_notes) */
         const int m = mouse_vk_slot(vk);
         if (m >= 0 ? mouse && mouse_armed[m] && key(vk) : kmap_down(key_bind[i][k], key)) return 1;
     }
@@ -909,7 +909,7 @@ uint64_t hos_flight_input(void) {
     return __atomic_load_n(&flight_input, __ATOMIC_RELAXED);
 }
 
-/* The left stick as the game got it is pushed (the Debug tab's Movement speed scales Link only while the player steers him: not a
+/* The left stick as the game got it is pushed (the Debug tab's Movement speed scales the hero only while the player steers him: not a
    scene's walk) */
 int hos_move_stick_held(void) { return __atomic_load_n(&move_stick_held, __ATOMIC_RELAXED); }
 
@@ -919,12 +919,12 @@ uint64_t hos_free_camera_input(int *height) {
 }
 
 static int flight_jump_shortcut(uint64_t *buttons, int mode, int menu_open, int free_camera) {
-    int hos_oot_flight_shortcut_ready(void);
+    int hos_game_flight_shortcut_ready(void);
     static int64_t first_press;
     static int held, consume_jump;
     const uint64_t jump = 1ULL << B_B;
     const int down = !!(*buttons & jump);
-    if (mode < 0 || menu_open || free_camera || !hos_oot_flight_shortcut_ready() || !game_in_front()) {
+    if (mode < 0 || menu_open || free_camera || !hos_game_flight_shortcut_ready() || !game_in_front()) {
         first_press = 0;
         held = 1;
         consume_jump = 0;
@@ -949,7 +949,7 @@ static int flight_jump_shortcut(uint64_t *buttons, int mode, int menu_open, int 
     return mode > 0;
 }
 
-/* (the ocarina's note layer, rebuilt every read_input(): the note rows' held state, then their inputs marked consumed) */
+/* (the flute's note layer, rebuilt every read_input(): the note rows' held state, then their inputs marked consumed) */
 static void oc_notes(void) {
     binds_load();
     int wait = hos_oc_wait;
@@ -1017,13 +1017,13 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     return w;
 }
 
-/* (longshot) Walking on the keyboard. The movement keys push the left stick to its edge, so on the keyboard Link always
+/* (longshot) Walking on the keyboard. The movement keys push the left stick to its edge, so on the keyboard the hero always
    ran. While the Walk control's key is held (Caps Lock unless the Controls page changes it), or with the Controls tab's
    Walk mode on Toggle from one press of it to the next, they tilt it to the Walk speed row's share of the way instead,
    where the game walks him (move_keys_stick). Only the movement keys: the camera keys, the mouse, the controllers and
    scripted input keep their tilt. down: the key now; readable 0 while the keys are not the game's (the Insert menu
    open, the window behind another one): a key held as they come back counts only after its release, so the press that
-   closed the menu or the one Alt+Tab ended with does not switch walking. Returns whether Link walks now */
+   closed the menu or the one Alt+Tab ended with does not switch walking. Returns whether the hero walks now */
 static int walk_held(int down, int readable, int toggle) {
     static int was_down = 1, on;   /* (a key held at the first read counts only after its release) */
     if (!toggle) on = 0;   /* (also Hold chosen in the Insert menu) */
@@ -1036,11 +1036,11 @@ static int walk_held(int down, int readable, int toggle) {
     return toggle ? on : down;
 }
 /* The Walk speed row (HOS_OPT_WALK_SPEED): 15 to 90 percent of the stick's way; anything else (no Vulkan renderer's menu to
-   ask) the row's default. Measured in Kokiri Forest: Link walks his slowest (1.03 m/s) at 15% and below, his walk's top
+   ask) the row's default. Measured in the first forest: the hero walks his slowest (1.03 m/s) at 15% and below, his walk's top
    speed (1.47 m/s) from 45% to 50%; from 55% he speeds up into a jog, at full tilt he runs at 4.5 m/s */
 enum { WALK_SPEED_DEFAULT = 45 };
 static int walk_percent(int v) { return v >= 15 && v <= 90 ? v : WALK_SPEED_DEFAULT; }
-/* The movement keys' left stick, x and y -1, 0 or 1 (right, up): at its edge, or while Link walks (percent, 0: he does not)
+/* The movement keys' left stick, x and y -1, 0 or 1 (right, up): at its edge, or while the hero walks (percent, 0: he does not)
    that share of the way, a diagonal by its length (1/sqrt(2) a side, 7071/10000), so that he walks that way too. The
    first tilt at each share is logged */
 static void move_keys_stick(int x, int y, int percent, int32_t out[2]) {
@@ -1057,8 +1057,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     memset(stick, 0, 4 * sizeof *stick);
     void hos_mouse_native_stick(int held);
     scripted_input(buttons, taps, stick);
-    void hos_oot_autoload_input(void);   /* (host/oot_autoload.c: the Skip title screen row's presses) */
-    hos_oot_autoload_input();
+    void hos_game_autoload_input(void);   /* (host/game_autoload.c: the Skip title screen row's presses) */
+    hos_game_autoload_input();
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
     if (hos_control_input(buttons, stick)) return;
@@ -1147,7 +1147,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         for (int i = 0; i < HOS_SW_N; i++)
             if (bound_down(i, 1)) *buttons |= 1ULL << i;
     /* (the left stick's and the camera's keys: WASD and the arrows or IJKL by default; the movement keys tilt the stick
-       less while Link walks: walk_held) */
+       less while the hero walks: walk_held) */
     const int walk = walk_held(bound_down(HOS_KEY_WALK, captured), !rx_option(1, 0), rx_option(HOS_OPT_WALK_MODE, 0) == 1);
     int32_t move[2];
     move_keys_stick(bound_down(HOS_KEY_MOVE_RIGHT, captured) - bound_down(HOS_KEY_MOVE_LEFT, captured),
@@ -1223,9 +1223,9 @@ static void npad_states(Ctx *c) {
         }
         __atomic_store_n(&flight_input, flight, __ATOMIC_RELAXED);
         __atomic_store_n(&move_stick_held, abs(stick[0]) > 4096 || abs(stick[1]) > 4096, __ATOMIC_RELAXED);
-        {   /* Sprint (above sprint_setting): host/oot_sprint.c, from each read of the controllers. away: the player's input
+        {   /* Sprint (above sprint_setting): host/game_sprint.c, from each read of the controllers. away: the player's input
                does not reach the game (the Insert menu open, the focus lost with no pads behind other windows), which holds
-               a toggled sprint as it is; blocked: the Insert menu, or the ocarina waiting for a note; pause: Plus or Minus */
+               a toggled sprint as it is; blocked: the Insert menu, or the flute waiting for a note; pause: Plus or Minus */
             const int on = sprint_setting(0), toggle = on && sprint_setting(1);
             const int away = menu_open || (!game_in_front() && !pads_in_background(getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0)));
             const int blocked = (menu_open || hos_oc_wait == 1 ? SPRINT_BLOCKED : 0) | (toggle && away ? SPRINT_AWAY : 0) |
@@ -1279,7 +1279,7 @@ HLE(_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_2
 /* Handles: six-axis ones are opaque u32s; a vibration handle is {u8 style type (3 = full key), u8 npad id, u8 device
    index (0 left, 1 right), u8 reserved}, which the SDK's vibration classes read. Vibration goes nowhere yet. */
 HLE(_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE) {
-    /* (longshot) OoT asks for two (a Joy-Con pair) but runs its motion path only when three come back: at two its
+    /* (longshot) the game asks for two (a pair of half pads) but runs its motion path only when three come back: at two its
        third source (the console's own, through JCMS) stays dead, and that branch is what marks motion active for the
        aim (spluton, issue 112). The count says three; only the handles asked for are written, so a caller's array
        sized for two is never written past (the handles are opaque: GetSixAxisSensorStates does not read them). */
@@ -1291,7 +1291,7 @@ HLE(_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util1
 }
 /* SixAxisSensorState, 0x60 bytes: {i64 delta time (ns), i64 sampling number, f32 acceleration[3] (G), angular velocity[3]
    (revolutions a second), angle[3] (revolutions), direction[3][3], u32 attributes (1 connected), pad}. Newest first.
-   (longshot) With Motion controls on and a pad with a gyroscope (host/pad_sdl.c), the state OoT aims with
+   (longshot) With Motion controls on and a pad with a gyroscope (host/pad_sdl.c), the state the game aims with
    (host/hos_motion.h: the full state, as the console and Eden build it); else a pad lying still. */
 HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE) {
     /* (the sampling number goes up once per reading, as the hardware's does: while live it is the readings' own count,
@@ -1348,8 +1348,8 @@ HLE(_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14Vibrati
 /* nn::hid::detail vibration: what the SDK's own classes (VibrationNode, VibrationTarget, VibrationPlayer) call; on
    hardware each is an IPC to hid. A device is an LRA on its side of the controller, always mounted and permitted. */
 /* A vibration value for one of the two motors of the pad (handle +2 = device index): the pads that rumble (SDL) get
-   the stronger of the two sides' heavy and light motor strengths. (OoT sends both sides the same values.) */
-/* (issue 263) An HD rumble amplitude is not a motor's: OoT asks for 0.02-0.06 for most effects, a few percent of a DualSense's or an
+   the stronger of the two sides' heavy and light motor strengths. (the game sends both sides the same values.) */
+/* (issue 263) An HD rumble amplitude is not a motor's: the game asks for 0.02-0.06 for most effects, a few percent of a DualSense's or an
    Xbox pad's motor, nothing you feel. Eden's SDL driver's mapping (Eglantine src/input_common/drivers/sdl_driver.cpp, GPL-3.0):
    (a + a^0.35) / 2, then less for higher frequencies, to give some feel of them */
 static float rumble_motor(float amp, float freq, float start, float width) {
@@ -1363,10 +1363,10 @@ static float rumble_motor(float amp, float freq, float start, float width) {
     return boosted * scale > 1.0f ? 1.0f : boosted * scale;
 }
 /* How much of a band at this frequency the heavy (low-frequency) motor plays, 0 to 1; the light motor plays the rest.
-   The Switch's HD rumble bands overlap (low about 41-626 Hz, high about 82-1253 Hz, 160 and 320 Hz by default; OoT asks
+   The Switch's HD rumble bands overlap (low about 41-626 Hz, high about 82-1253 Hz, 160 and 320 Hz by default; the game asks
    for about 100-130 Hz low and 250-300 Hz high), so the band a value came in says less than its frequency: up to 160 Hz
    is all heavy, from 200 Hz all light, and between them a crossfade on a log scale (log2(1.25), about a third of an
-   octave). The defaults and what OoT sends land on the same motors as before, with room below OoT's high band; a high
+   octave). The defaults and what the game sends land on the same motors as before, with room below the game's high band; a high
    band played low reaches the heavy motor, a low band played high the light one. */
 #define RUMBLE_HEAVY_TOP 160.0f
 #define RUMBLE_LIGHT_BOTTOM 200.0f

@@ -105,7 +105,7 @@ inline Choice choose(const Hardware& h) {
                : h.vendor == INTEL && h.xess_ready ? "the game's own upscaler (Intel XeSS is there: choose it in the Upscaler row)"
                                                    : "the game's own upscaler");
     }
-    // (an integrated GPU beside 4 threads or fewer: Minimum's 50% was 60-220 ms of GPU time a frame in Kokiri Forest on an
+    // (an integrated GPU beside 4 threads or fewer: Minimum's 50% was 60-220 ms of GPU time a frame in the first forest on an
     // i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB), 3-5 fps. A third of each side is a ninth of the pixels)
     if (h.integrated && h.threads > 0 && h.threads <= 4) {
         c.resolution = RES_ULTRA_PERFORMANCE;

@@ -1,12 +1,12 @@
-/* HD rumble for Nintendo Switch Pro Controllers and Joy-Cons, through SDL's effect call (host/pad_sdl.c).
+/* HD rumble for the original console's own pads, through SDL's effect call (host/pad_sdl.c).
 
    The game's vibration values (nn::hid VibrationValue: {amp_low, freq_low, amp_high, freq_high}, amplitudes 0 to 1,
    frequencies in Hz, one per side of the controller) are what the Switch sends its controllers, so a Switch controller
    can play them, both bands at their own frequency and on their own side, instead of two motor strengths.
    SDL's Switch driver (src/joystick/hidapi/SDL_hidapi_switch.c, SDL 3.2 on: HIDAPI_DriverSwitch_SendJoystickEffect)
    takes a whole rumble output report, 0x10, packet number, then 4 bytes per side, and writes it in place of its own
-   rumble. SDL2's own driver and the other SDL drivers (NS2 controllers, the kernel's hid-nintendo, joysticks
-   SDL combined, such as a Joy-Con pair) refuse it: those pads keep the motor path.
+   rumble. SDL2's own driver and the other SDL drivers (the original console controllers, the kernel's driver, joysticks
+   SDL combined, such as a pair of half pads) refuse it: those pads keep the motor path.
 
    The encoding is the one documented by the community's reverse engineering (Switchbrew's HID "Rumble data" page;
    dekuNukem's Nintendo_Switch_Reverse_Engineering rumble_data_table.md, written from its formulas and tables):
@@ -35,12 +35,12 @@
                                              every 50 ms: the controller stops one it is not sent again) */
 
 /* What kind of Switch controller SDL says a pad is: 0 none of them (the motor path), else the side(s) it has. */
-enum { HD_RUMBLE_NONE, HD_RUMBLE_PRO, HD_RUMBLE_JOYCON_LEFT, HD_RUMBLE_JOYCON_RIGHT, HD_RUMBLE_JOYCON_PAIR };
-/* From SDL_GetGamepadType (SDL3: SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO 7, then JOYCON_LEFT, RIGHT, PAIR) or
-   SDL_GameControllerGetType (SDL2: SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO 5, JOYCON_LEFT 11, RIGHT 12, PAIR 13). */
+enum { HD_RUMBLE_NONE, HD_RUMBLE_PRO, HD_RUMBLE_HALF_LEFT, HD_RUMBLE_HALF_RIGHT, HD_RUMBLE_HALF_PAIR };
+/* From SDL_GetGamepadType (SDL3: SDL's type of the original console's pad 7, then the half pads: left, right, a pair) or
+   SDL_GameControllerGetType (SDL2: SDL's type of the original console's pad 5, the half pads 11 left, 12 right, 13 a pair). */
 static inline int hd_rumble_kind(int sdl_version, int type) {
     if (sdl_version == 3) return type >= 7 && type <= 10 ? HD_RUMBLE_PRO + (type - 7) : HD_RUMBLE_NONE;
-    if (sdl_version == 2) return type == 5 ? HD_RUMBLE_PRO : type >= 11 && type <= 13 ? HD_RUMBLE_JOYCON_LEFT + (type - 11) : HD_RUMBLE_NONE;
+    if (sdl_version == 2) return type == 5 ? HD_RUMBLE_PRO : type >= 11 && type <= 13 ? HD_RUMBLE_HALF_LEFT + (type - 11) : HD_RUMBLE_NONE;
     return HD_RUMBLE_NONE;
 }
 
@@ -63,7 +63,7 @@ static inline int hd_rumble_amp_code(float amp) {
     return c > HD_RUMBLE_AMP_TOP ? HD_RUMBLE_AMP_TOP : (int)c;
 }
 
-/* (issue 263, for HD rumble) The game's amplitudes as a Switch controller is to play them: OoT scales its rumble files
+/* (issue 263, for HD rumble) The game's amplitudes as a Switch controller is to play them: the game scales its rumble files
    by small gains (romfs RSDB/RumbleCall: 0.015 to 0.5, most effects 0.05 to 0.2), so what it asks for is mostly 0.02 to
    0.1 and played as it is a Pro Controller's actuators hardly move (a heart caught, 0.06 at 55 Hz, is not felt). Each
    band goes through the same curve as the motors' (nn_hid.c's rumble_motor, from Eden's SDL driver): (a + a^0.35) / 2,
@@ -79,9 +79,9 @@ static inline void hd_rumble_felt(const float v[4], float out[4]) {
     out[2] = hd_rumble_felt_amp(v[2]), out[3] = v[3];
 }
 
-/* (a single Joy-Con) both sides' values as one: each band at the stronger side's amplitude, with that side's frequency
+/* (a single half of a pad) both sides' values as one: each band at the stronger side's amplitude, with that side's frequency
    (the left's when they are equal). The game always sees a full Pro Controller and may send an effect to one side only;
-   a lone Joy-Con has one side, and plays what either side asks for, as the motor path's max of the two sides does. */
+   a lone half pad has one side, and plays what either side asks for, as the motor path's max of the two sides does. */
 static inline void hd_rumble_merge(const float left[4], const float right[4], float out[4]) {
     for (int b = 0; b < 4; b += 2) {
         const int r = right[b] > left[b];   /* (NaN: not stronger, the left kept) */
@@ -115,12 +115,12 @@ static inline void hd_rumble_encode(const float v[4], int percent, uint8_t out[4
 }
 
 /* The packet SDL's effect call takes, from the game's left and right sides' bytes: a Pro Controller (and a pair)
-   plays each side on its own; a single Joy-Con plays its own side (SDL's packet has both: it gets it in both). For a
-   single Joy-Con, host/pad_sdl.c passes the two sides merged (hd_rumble_merge) as both. */
+   plays each side on its own; a single half of a pad plays its own side (SDL's packet has both: it gets it in both). For a
+   single half pad, host/pad_sdl.c passes the two sides merged (hd_rumble_merge) as both. */
 static inline void hd_rumble_packet(int kind, const uint8_t left[4], const uint8_t right[4], uint8_t out[HD_RUMBLE_PACKET_SIZE]) {
     out[0] = HD_RUMBLE_REPORT;
     out[1] = 0;   /* (SDL numbers the packets itself) */
-    const uint8_t *l = kind == HD_RUMBLE_JOYCON_RIGHT ? right : left, *r = kind == HD_RUMBLE_JOYCON_LEFT ? left : right;
+    const uint8_t *l = kind == HD_RUMBLE_HALF_RIGHT ? right : left, *r = kind == HD_RUMBLE_HALF_LEFT ? left : right;
     memcpy(out + 2, l, 4);
     memcpy(out + 6, r, 4);
 }

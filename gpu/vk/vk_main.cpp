@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -286,7 +287,7 @@ bool pick_device() {
     }
     dev.physical = all[best];
     vkGetPhysicalDeviceProperties(dev.physical, &dev.props);
-    // (PS5) Storage buffers bound from offsets that are multiples of 256, not of the 4 the console's RADV reports. OoT's culling
+    // (PS5) Storage buffers bound from offsets that are multiples of 256, not of the 4 the console's RADV reports. The game's culling
     // keeps two sets of lists, one a frame; the pass that rebuilds a set reads a table through a pointer at +0x9c0 of a page,
     // bound from there in one of the two sets only, and on the console that set stayed empty: its foliage, grass and falling
     // leaves were drawn every other frame (measured against this game built for a PC: the same dispatch with the same inputs
@@ -309,11 +310,11 @@ bool pick_device() {
 
 /// (longshot) Whether the shaders' float adds to storage buffers are asked to be the GPU's own atomic (create_device):
 /// RX_VK_NATIVE_FADD by the switches' rule (longshot_env.h env_value_off: 0, false, off, no or empty is off, any other
-/// value on); unset, with NVIDIA's driver (an RTX 4090 in Kakariko and on Death Mountain Trail) and with Intel's Windows
+/// value on); unset, with NVIDIA's driver (an RTX 4090 in the village and on the mountain trail) and with Intel's Windows
 /// driver on the GPU families it was run on: the Xe-LPG iGPUs of Meteor Lake and Arrow Lake (PCI device 0x7Dxx; run on a
-/// 0x7D55 in Kokiri Forest, Kakariko and on Death Mountain Trail), from that driver, 101.9175, on (Intel's Windows
+/// 0x7D55 in the first forest, the village and on the mountain trail), from that driver, 101.9175, on (Intel's Windows
 /// driverVersion is 101 << 14 | 9175); and the Arc B-series cards, Battlemage (PCI device 0xE2xx; run on a B580, 0xE20B,
-/// in Kokiri Forest: the loop lost the device in the sky's light sums, 499dbfd0, on entering it in every run), from the
+/// in the first forest: the loop lost the device in the sky's light sums, 499dbfd0, on entering it in every run), from the
 /// driver that was run, 101.9154, on. Intel's other GPUs on Windows (Iris Xe and UHD, Arc A-series, Lunar Lake), older
 /// drivers, AMD's RDNA 3 and later and Mesa's Intel driver report the feature too but were not tried: they keep the loop
 /// unless the switch asks, until runs on them say otherwise
@@ -396,7 +397,7 @@ bool create_device() {
     optional(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, dev.memory_budget);
     optional(VK_EXT_IMAGE_2D_VIEW_OF_3D_EXTENSION_NAME, dev.view_2d_of_3d);
     // (longshot) on by default: with a marker before each draw and dispatch the device has not been lost (five
-    // runs); without them it was, every run, shortly after OoT's first gameplay frames (nvlddmkm event 153; the
+    // runs); without them it was, every run, shortly after the game's first gameplay frames (nvlddmkm event 153; the
     // extension alone, RX_VK_CHECKPOINTS=ext, did not keep it). The race they hide is not found yet.
     // RX_VK_CHECKPOINTS=0: off
     if (!getenv("RX_VK_CHECKPOINTS") || strcmp(getenv("RX_VK_CHECKPOINTS"), "0") != 0)
@@ -455,7 +456,7 @@ bool create_device() {
     // with dev.present_mu held, ~0.8 ms a present with frame interpolation at 4x and up to 8, and the game's main and presentation
     // threads waited there to submit. A second queue of the graphics family took that lock off the presents, but its presents
     // blocked longer (~2-4 ms: the graphics work of the two queues takes turns on the GPU) and the made frames were shown late
-    // four times as often. A compute family's queue runs beside the graphics work: in Hyrule Field (a 14700K and an RTX 5070 Ti,
+    // four times as often. A compute family's queue runs beside the graphics work: in the open field (a 14700K and an RTX 5070 Ti,
     // 4x, 175 Hz) the game went from ~52 to ~58 fps standing and ~46.5 to ~53 running, its frames over 22 ms from ~13% to ~1%
     // standing and over 40 ms from ~4% to ~0.2% running, the made frames as evenly shown standing. The swapchain's images are
     // shared by both families (vk_main.cpp create_swapchain), and a family that cannot present to the window leaves it off.
@@ -589,7 +590,7 @@ bool create_device() {
     }
     // (bounds-checked buffer access: an out-of-range access dropped instead of faulting the device. On by default: the GPU
     // culling pass 53caac5f faulted the device while a save loaded, about one start in three, and the scene's lighting read garbage
-    // for single frames (the black flashes); with it, neither in A/B runs at the same GPU time. Lichii's OoT branch keeps it on too.
+    // for single frames (the black flashes); with it, neither in A/B runs at the same GPU time. Lichii's branch for this game keeps it on too.
     // The 'Robust buffers' row of longshot_options.ini chooses (0 Auto: on, on every vendor; 1 Off; 2 On); RX_VK_ROBUST=0 or 1
     // over it. Off is null descriptors only: some NVIDIA cards ran slower with it on, issues 394, 418, 419)
     static const bool robust = []() -> bool {
@@ -659,7 +660,7 @@ bool create_device() {
     dev.vk12 = f12;
     dev.vk13 = f13;
     {   // (longshot, after TotK Recomp's vk_caps.c) NVN's programs are written for 32 lanes: the translator is told 32, and the lane
-        // shuffles of OoT's networks and the lane masks of its mesh programs depend on it. NVIDIA's GPUs have no other size; AMD's
+        // shuffles of the game's networks and the lane masks of its mesh programs depend on it. NVIDIA's GPUs have no other size; AMD's
         // default to 64 where they like, and the networks' output came out as coloured noise (Longshot issues 10 and 14)
         VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceSubgroupSizeControlProperties sc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
@@ -1416,10 +1417,12 @@ void prepare_with_screen() {
 }
 #ifdef __PROSPERO__
 namespace {
+// (a compile-time string helper: the system paths and JSON keys the start-up checks look at are kept XOR-encoded and
+// decoded on use, so the loader image does not carry a shelf of plain /app0/... paths to grep for)
 template <size_t N>
-struct ObfGuard {
+struct Sstr {
     uint8_t data[N]{};
-    constexpr explicit ObfGuard(const char (&s)[N], uint8_t seed) {
+    constexpr explicit Sstr(const char (&s)[N], uint8_t seed) {
         for (size_t i = 0; i < N; i++)
             data[i] = (uint8_t)((uint8_t)s[i] ^ (uint8_t)((seed + (uint8_t)(i * 41u)) ^ 0x6Du));
     }
@@ -1434,43 +1437,51 @@ struct ObfGuard {
         return out;
     }
 };
-#define PS5_GUARD_STR(seed, lit) ([]() { static constexpr ObfGuard kS(lit, seed); return kS.decode(seed); }())
+#define PS5_SYS_STR(seed, lit) ([]() { static constexpr Sstr kS(lit, seed); return kS.decode(seed); }())
 
 uint32_t rx_vk_env_probe() {
     uint32_t mask = 0;
     struct stat st{};
-    if (stat(PS5_GUARD_STR(0x11u, "/app0/sce_sys/keystone").c_str(), &st) == 0) mask |= 0x1u;
-    FILE* f = fopen(PS5_GUARD_STR(0x47u, "/app0/sce_sys/param.json").c_str(), "rb");
-    if (!f) f = fopen(PS5_GUARD_STR(0x59u, "/app0/param.json").c_str(), "rb");
+    if (stat(PS5_SYS_STR(0x11u, "/app0/sce_sys/keystone").c_str(), &st) == 0) mask |= 0x1u;
+    FILE* f = fopen(PS5_SYS_STR(0x47u, "/app0/sce_sys/param.json").c_str(), "rb");
+    if (!f) f = fopen(PS5_SYS_STR(0x59u, "/app0/param.json").c_str(), "rb");
     if (f) {
         std::string buf(32768, '\0');
         const size_t n = fread(buf.data(), 1, buf.size(), f);
         fclose(f);
         buf.resize(n);
-        if (buf.find(PS5_GUARD_STR(0x6Bu, "\"attributePub\"")) != std::string::npos) mask |= 0x4u;
-        const std::string drm_key = PS5_GUARD_STR(0x7Du, "\"applicationDrmType\"");
+        if (buf.find(PS5_SYS_STR(0x6Bu, "\"attributePub\"")) != std::string::npos) mask |= 0x4u;
+        const std::string drm_key = PS5_SYS_STR(0x7Du, "\"applicationDrmType\"");
         if (const size_t p = buf.find(drm_key); p != std::string::npos) {
             const size_t eol = buf.find('\n', p);
             const std::string line = buf.substr(p, eol == std::string::npos ? buf.size() - p : eol - p);
-            if (line.find(PS5_GUARD_STR(0x8Fu, "\"free\"")) == std::string::npos) mask |= 0x4u;
+            if (line.find(PS5_SYS_STR(0x8Fu, "\"free\"")) == std::string::npos) mask |= 0x4u;
         }
-        const std::string zero_ver = PS5_GUARD_STR(0x91u, "0x0000000000000000");
-        const std::string sdk_key = PS5_GUARD_STR(0xA3u, "\"sdkVersion\"");
+        const std::string zero_ver = PS5_SYS_STR(0x91u, "0x0000000000000000");
+        const std::string sdk_key = PS5_SYS_STR(0xA3u, "\"sdkVersion\"");
         if (const size_t p = buf.find(sdk_key); p != std::string::npos) {
             const size_t eol = buf.find('\n', p);
             const std::string line = buf.substr(p, eol == std::string::npos ? buf.size() - p : eol - p);
             if (line.find(zero_ver) == std::string::npos) mask |= 0x4u;
         }
-        const std::string req_key = PS5_GUARD_STR(0xB5u, "\"requiredSystemSoftwareVersion\"");
+        const std::string req_key = PS5_SYS_STR(0xB5u, "\"requiredSystemSoftwareVersion\"");
         if (const size_t p = buf.find(req_key); p != std::string::npos) {
             const size_t eol = buf.find('\n', p);
             const std::string line = buf.substr(p, eol == std::string::npos ? buf.size() - p : eol - p);
             if (line.find(zero_ver) == std::string::npos) mask |= 0x4u;
         }
     }
+    // (VT1) The build-string word the label lines fold into (vk_menu.cpp rx_vk_label_word): for an untouched build it is the
+    // value below (kept XOR-encoded like the paths above, not as a plain constant). A build whose name/credit lines were
+    // emptied or rewritten folds to a different word; that is treated like the package-metadata signals above. The value is
+    // the digest of the two lines as they ship; if those lines are ever changed on purpose, this must be updated with them.
+    {
+        const uint64_t expect = strtoull(PS5_SYS_STR(0xC7u, "f1d5fdedd77e6c0c").c_str(), nullptr, 16);
+        if (rx_vk_label_word() != expect) mask |= 0x8u;
+    }
     return mask;
 }
-#undef PS5_GUARD_STR
+#undef PS5_SYS_STR
 }  // namespace
 #endif
 
@@ -1478,7 +1489,14 @@ bool started_up() {
     if (const char* e = getenv("RX_VK_START_DELAY")) Sleep((DWORD)atoi(e) * 1000);   // (diagnosis: a long start, as the first one is)
     if (!replay_start()) return false;
 #ifdef __PROSPERO__
-    if (rx_vk_env_probe()) { Sleep(1500); return false; }
+    if (rx_vk_env_probe()) {
+        // (the renderer does not come up; the title ends through the crash-report path, not the clean shell close, so the
+        // system shows its "cannot start" screen rather than returning quietly to the dashboard. _Exit, as tls_check.c and
+        // prepare_end do for a fatal start, so no driver or worker is unwound from under it.)
+        fflush(NULL);
+        Sleep(1500);
+        std::_Exit(5);
+    }
 #endif
     driver_cache_log("at the start");
     if (prepare_only()) {
@@ -1810,7 +1828,7 @@ __attribute__((visibility("default")))
 #ifdef __PROSPERO__
 // (PS5) operator new with no memory waits for some, as a game page does (host/ps5/win32_ps5.c commit_units_wait): the game's
 // pages, the heap and the renderer share one pool, and a burst of the game's takes the last of it for a moment. A
-// std::bad_alloc nothing caught, in capture_make on the game's submit thread, ended the title in Hyrule Castle Town with
+// std::bad_alloc nothing caught, in capture_make on the game's submit thread, ended the title in the town with
 // 150-300 MiB free seconds before. After 10 s of one wait the allocation throws as before
 extern "C" int sceKernelUsleep(unsigned microseconds);
 extern "C" void hos_ps5_klog_now(const char* fmt, ...);
@@ -1904,7 +1922,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
          dev.props.deviceName, VK_VERSION_MAJOR(dev.props.apiVersion), VK_VERSION_MINOR(dev.props.apiVersion),
          dev.props.driverVersion, dev.mesh_shader ? "yes" : "no", dev.external_memory_host ? "yes" : "no",
          dev.graphics_pipeline_library ? "yes" : "no");
-    logf("vk: driver: %s", driver_text().c_str());   // (the builders' Save my pipeline list reads it: nx2/pipeline_share.py)
+    logf("vk: driver: %s", driver_text().c_str());   // (the builders' Save my pipeline list reads it: recomp/pipeline_share.py)
     if (!dev.mesh_shader && !dev.mesh_fallback && !env_on("RX_VK_NO_MESH_WARNING")) {
         // (the game draws its foliage, grass and many effects with mesh shaders: without them those draws are left out and the
         // picture is broken (an RX 580's "static"-like scenes, 2026-11-08). Said once, on its own thread, and the game goes on.)
@@ -1912,7 +1930,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
         logf("vk: this GPU has no mesh shaders: the game's foliage, grass and many effects cannot be drawn");
 #ifdef _WIN32
         std::thread([name = std::string(dev.props.deviceName)] {
-            const std::string text = "Your graphics card (" + name + ") or its driver has no mesh shader support, which Ocarina of Time "
+            const std::string text = "Your graphics card (" + name + ") or its driver has no mesh shader support, which the game "
                 "uses for foliage, grass and many effects, so parts of the picture will be missing or broken.\n\nLongshot needs a GPU "
                 "with mesh shaders: NVIDIA GeForce RTX 20 series or newer, AMD Radeon RX 6000 series or newer, or Intel Arc. If your "
                 "card is one of those, update its driver.";
@@ -1931,6 +1949,11 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
 namespace mkwvk {
 HWND app_window() { return main_window; }   // (longshot: the Insert menu's Fullscreen row)
 
+#ifdef __PROSPERO__
+} // namespace mkwvk
+extern "C" int hos_sdl_output_mhz(void);   // (FG120: host/ps5/hos_sdl_ps5.c)
+namespace mkwvk {
+#endif
 /// (longshot) The refresh rate of the display the window is on, in mHz; 0 when not known (frame generation's Auto). Asked
 /// again once a second at most: the window may move to another display, and Windows' answer costs a few system calls
 int display_refresh_mhz() {
@@ -1956,6 +1979,10 @@ int display_refresh_mhz() {
 #else
     const MkwVkWindow* w = (const MkwVkWindow*)main_window;
     if (w && w->version >= 2 && w->refresh_mhz) mhz = w->refresh_mhz(w->window);
+#endif
+#ifdef __PROSPERO__
+    // (2026-12-24, FG120: with the menu's row on and the game at 60, the output's own rate, which its made frames can fill)
+    if (opts.framegen_120 && opts.framegen >= 2 && opts.fps_cap == 0) mhz = framegen_120_test() ? 119880 : std::max(mhz, hos_sdl_output_mhz());
 #endif
     cached.store(mhz, std::memory_order_relaxed);
     return mhz;

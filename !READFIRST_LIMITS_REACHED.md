@@ -24,11 +24,11 @@ Since 3.0.0 the title shows 60 by making the frame between each two of the game'
 without its HUD. It's very good on the world and on characters (they have motion of their own: the skinned and the held
 and moving props are tracked), but any made frame is a guess, so it can't be perfect:
 
-- **See-through glowing effects** (a dead Poe's soul, Navi's halo, some flames and sparkles) are particles with no motion
+- **See-through glowing effects** (a dead ghost's soul, the guide's halo, some flames and sparkles) are particles with no motion
   of their own: FSR 3.1 only has the motion of what's behind them, and they can ghost or double when they move fast. An
   experimental fix that shows them from the real frame (`RX_VK_FG_FX=1`) is in the code but off: it made the game judder
-  when a Poe was on screen.
-- **Link right in front of the camera** (crawlspaces, the camera pushed into a wall) fades out but still writes depth,
+  when a ghost was on screen.
+- **The hero right in front of the camera** (crawlspaces, the camera pushed into a wall) fades out but still writes depth,
   which gives FSR 3.1 wrong motion there. 2.x/3.0 guard against most of it; a little smear can remain.
 - **Rendered in-between frames** (drawing the game a second time at the midpoint, as Ship of Harkinian does) would have
   none of this, but a second replay costs about one more frame of GPU time (13–19 ms) and doesn't fit the 33 ms budget.

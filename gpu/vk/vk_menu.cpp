@@ -38,12 +38,15 @@
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
-#include "oot_cheat_items.h"
+#include "game_cheat_items.h"
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
+#ifdef __PROSPERO__
+extern "C" int hos_sdl_output_mhz(void);   // (FG120: host/ps5/hos_sdl_ps5.c)
+#endif
 #include "vk_bug_report.h"   // (the Gameplay tab's Bug report: what it writes, and how)
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
 #include "../../host/audio_output_devices.h"
@@ -58,6 +61,7 @@
 #include "upscaler_rows.h"
 #include "auto_settings.h"
 #include "menu_restart.h"
+#include "ps5_drs.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
@@ -78,7 +82,7 @@
 extern char** environ;
 #endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
-#ifndef LONGSHOT_VERSION   // (nx2/build.py gives it to this file: nx2/version.py)
+#ifndef LONGSHOT_VERSION   // (recomp/build.py gives it to this file: recomp/version.py)
 #define LONGSHOT_VERSION "unknown"
 #endif
 
@@ -95,12 +99,13 @@ extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented p
 Options opts;
 
 namespace {
-// Hard-baked attribution strings: XOR-encoded at compile time and decoded once at runtime (with a compiler barrier
-// so Clang never folds the plaintext back into .rodata) so casual binary hex-editing cannot strip credits.
+// Hard-baked label strings: XOR-encoded at compile time and decoded once at runtime (with a compiler barrier so
+// Clang never folds the plaintext back into .rodata), so the build's name and credit lines are stored once, in one
+// form, rather than scattered as plain text through the binary.
 template <size_t N>
-struct ObfCredit {
+struct Lstr {
     uint8_t data[N]{};
-    constexpr explicit ObfCredit(const char (&s)[N], uint8_t seed) {
+    constexpr explicit Lstr(const char (&s)[N], uint8_t seed) {
         for (size_t i = 0; i < N; i++)
             data[i] = (uint8_t)((uint8_t)s[i] ^ (uint8_t)((seed + (uint8_t)(i * 37u)) ^ 0xA3u));
     }
@@ -116,24 +121,41 @@ struct ObfCredit {
     }
 };
 const std::string& credit_tag() {
-    static constexpr ObfCredit kTag(" \xc2\xb7 rimidalv333/longshot-oberon", 0x5Au);
+    static constexpr Lstr kTag(" \xc2\xb7 rimidalv333/longshot-oberon", 0x5Au);
     static const std::string s = kTag.decode(0x5Au);
     return s;
 }
 const std::string& credit_short() {
-    static constexpr ObfCredit kShort("MagicBeanDev/Longshot \xc2\xb7 rimidalv333/longshot-oberon", 0x3Cu);
+    static constexpr Lstr kShort("MagicBeanDev/Longshot \xc2\xb7 rimidalv333/longshot-oberon", 0x3Cu);
     static const std::string s = kShort.decode(0x3Cu);
     return s;
 }
 const std::string& credit_full() {
-    static constexpr ObfCredit kFull("Original: MagicBeanDev/Longshot \xc2\xb7 PS5 Oberon: rimidalv333/longshot-oberon \xc2\xb7 Free & Open Source", 0x71u);
+    static constexpr Lstr kFull("Original: MagicBeanDev/Longshot \xc2\xb7 PS5 Oberon: rimidalv333/longshot-oberon \xc2\xb7 Free & Open Source", 0x71u);
     static const std::string s = kFull.decode(0x71u);
     return s;
 }
 const std::string& credit_origin() {
-    static constexpr ObfCredit kOrigin("Original: MagicBeanDev/Longshot \xc2\xb7 Free & Open Source", 0x65u);
+    static constexpr Lstr kOrigin("Original: MagicBeanDev/Longshot \xc2\xb7 Free & Open Source", 0x65u);
     static const std::string s = kOrigin.decode(0x65u);
     return s;
+}
+// (2026-12-25, VT1) A short digest of the label lines, used by the start-up path's build-string sanity word (vk_main.cpp).
+// The lines carry the build's name and provenance; this keeps them part of what that word is computed from, so the word is
+// consistent for a given set of lines. FNV-1a over the two lines, with the two names looked for as a guard against an empty
+// or partial line (which would otherwise hash to a neighbouring value). Kept beside the lines rather than exposed as text.
+uint64_t label_digest() {
+    const std::string& a = credit_short();
+    const std::string& b = credit_tag();
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char ch : a) h = (h ^ ch) * 1099511628211ull;
+    for (unsigned char ch : b) h = (h ^ ch) * 1099511628211ull;
+    static constexpr Lstr kM1("rimidalv333/longshot-oberon", 0x2Du);
+    static constexpr Lstr kM2("MagicBeanDev/Longshot", 0x44u);
+    const std::string m1 = kM1.decode(0x2Du), m2 = kM2.decode(0x44u);
+    if (a.find(m1) == std::string::npos || b.find(m1) == std::string::npos || a.find(m2) == std::string::npos)
+        h ^= 0x9E3779B97F4A7C15ull;
+    return h;
 }
 /// Prominent credit card above the help box on the right column of draw_options; returns its bottom y (0 if not drawn).
 float draw_menu_credit_card(ui::Ctx& c, float hx0, float hx1, float y0) {
@@ -179,7 +201,7 @@ enum MenuTab {
     TAB_AUDIO = 1,
     TAB_GAMEPLAY = 2,
     TAB_CONTROLS = 3,
-    TAB_DEBUG = 4,   // (the OoT debug tools of #785, a tab of their own)
+    TAB_DEBUG = 4,   // (the game debug tools of #785, a tab of their own)
     TAB_COUNT = 5,
     TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
@@ -218,6 +240,11 @@ const char* tx_framegen(int v) {
     return t[v];
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+#ifdef __PROSPERO__
+const char* tx_framegen_120(int v) {
+    return !v ? "Off" : framegen_120_test() ? "On (test, 60 Hz)" : hos_sdl_output_mhz() > 100000 ? "On (120 Hz)" : "On (no 120 Hz here)";
+}
+#endif
 const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
 const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }
 const char* tx_fps_size(int v) {   // (the FPS counter size row: Auto, then the Menu size row's names)
@@ -324,6 +351,13 @@ const char* tx_upscaler(int) {
 /// The Upscaler: the one shown (what runs, upscaler()), and with the game's own, why DLSS, FSR and XeSS are not offered.
 /// Variants (every one): each value, then the game's own with each of DLSS's reasons, then with each of FSR's, then XeSS's
 const char* hn_upscaler(int v, int variant) {
+#ifdef __PROSPERO__   // (2026-12-24, UP1: the game's own upscaler is a network of cooperative-matrix multiplies, which this GPU has no units for; in software
+                      // they take most of a frame. What stands in for it is the plain stretch that Off is)
+    if (variant > 0) return nullptr;
+    return (variant < 0 ? upscaler() : v) != ur::OFF
+               ? "AMD's, from a smaller 3D, its edges smoothed. The game's own upscaler is an AI one that this GPU has no hardware for."
+               : "The 3D stretched to the output as it is: the lightest and the roughest picture, no edge smoothing. Only with Frame generation Off.";
+#endif
     static const char* const t[ur::kUpscalers] = {
         "The game's own network.",
         "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 80%. Things that move by "
@@ -502,7 +536,7 @@ namespace dm = display_modes;
 // same rules) when it is none of them. The ini keeps the size, not the choice's number: output_res=3840x2160
 constexpr Out kGameOutput{2048, 1152};
 // (the sizes offered before the screen's: output_res=0 to 5 as saved then, and where the screen's are not known, by width then
-// height. nx2/pipeline_share.py OUTPUTS mirrors it)
+// height. recomp/pipeline_share.py OUTPUTS mirrors it)
 constexpr Out kOutputs[] = {{2048, 1152}, {2560, 1440}, {3840, 2160}, {1920, 1080}, {5120, 1440}, {5120, 2880}};
 Out outputs_screen{0, 0};   // (the window's screen's size the choices were read for: outputs_follow_screen)
 /// A screen's own size among the modes, and its shape at the most pixels a picture of another shape takes when the size itself
@@ -899,10 +933,10 @@ const char* tx_damage_taken(int v) {
     return names[v >= 0 && v < 4 ? v : 1];
 }
 const char* tx_fov(int v) { return v == 100 ? "100% (original)" : tx_percent(v); }
-// (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
+// (longshot) Walk mode: how the Walk key (the Controls page) makes the hero walk with the movement keys (host/nn_hid.c walk_held)
 const char* tx_walk_mode(int v) { return v == 1 ? "Toggle" : "Hold"; }
-MENU_HINTS(hn_walk_mode, 0, "Link walks while the Walk key is held.", "One press of the Walk key walks, the next runs again.")
-/// Shadow resolution: the sun's cascades at the game's own sizes (host/oot_shadow.c). Auto, the default, takes the size
+MENU_HINTS(hn_walk_mode, 0, "The hero walks while the Walk key is held.", "One press of the Walk key walks, the next runs again.")
+/// Shadow resolution: the sun's cascades at the game's own sizes (host/game_shadow.c). Auto, the default, takes the size
 /// for the card's memory (menu_shadow_res)
 const char* tx_shadow_res(int v) {
     static const char* t[] = {"Auto", "Game's", "High", "Highest"};
@@ -984,7 +1018,7 @@ const char* hn_output_device(int, int variant) {
 }
 
 // (longshot) the Microphone row: Off, the system's default, or one of the host's microphones (host/nn_audio_in.c: the
-// ocarina's input streams), told to the host by its name (host->mic_select) whenever it changes. The chosen one is kept by
+// flute's input streams), told to the host by its name (host->mic_select) whenever it changes. The chosen one is kept by
 // its name, mic_want, also while it is unplugged: the row then has one more entry for it, "<name> (not connected)", the
 // host lets the default stand in and opens it again once it is back, and the name stays in the ini. In the ini the name is
 // cut to kMicNameKept bytes (at a character's start), so the line fits the 80-byte readers of the file (host/nn_hid.c,
@@ -1160,6 +1194,9 @@ MENU_HINTS(hn_gpu, 0, "The best dedicated GPU.")
 /// Frame generation: how many frames are made for each of the game's
 const char* hn_framegen(int v, int variant) {
     // (2x: by AMD FSR 3.1 where it runs, from the scene's depth and motion: vk_framegen.cpp. Variant 1 is that text)
+#ifdef __PROSPERO__   // (FG120)
+    if (v == 2 && variant < 0 && framegen_idle()) return "None are made now: the game's own 60 fill a 60 Hz screen.";
+#endif
     if (v == 2 && variant < 0 && framegen_maker() == FgMaker::Lossless)   // (LSG1)
         return "One made frame between each two of the game's, by Lossless Scaling's shaders.";
     if (v == 2 && (variant < 0 ? fsr3fi::frames_wanted() != 0 : variant == 1))
@@ -1532,6 +1569,10 @@ Row rows[] = {
 #ifdef __PROSPERO__   // (LSG1)
      "Who makes the frame between two of the game's. Lossless Scaling needs your own Lossless.dll in the title's lossless "
      "folder. Changes at once.", hn_framegen_by, false, true},
+    {TAB_GRAPHICS, "Frame generation to 120 Hz", &opts.framegen_120, 0, 1, 1, tx_framegen_120,   // (FG120)
+     "Experimental, not tried on a 120 Hz TV yet. With the Game frame rate cap at Unlocked, makes frames from the game's 60 "
+     "up to 120. Needs a TV that takes 120 Hz and 120 Hz Output on Automatic in the console's settings. Without them "
+     "nothing changes. Changes at once.", nullptr, false, true},
 #else
      "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "
      "the scene's depth and motion. Changes at once.", hn_framegen_by, false, true},
@@ -1539,7 +1580,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "Frame pacing", &opts.pace, 0, 1, 1, tx_onoff, "When each frame is shown.", hn_pace},
     {TAB_GRAPHICS, "Game frame rate cap", &opts.fps_cap, 0, 6, 1, tx_fps_cap,
      "Limits frames rendered by the game. Generated frames are additional. Changes at once. "
-     "Past 60 is experimental: the game keeps real time, but some cutscenes and bosses can misbehave (Gohma, the intro's "
+     "Past 60 is experimental: the game keeps real time, but some cutscenes and bosses can misbehave (the spider boss, the intro's "
      "narration). 60 is the safe choice. Uncapped: as fast as the PC can, still at real time; with V-Sync on, the display's "
      "refresh rate is the limit.",
      nullptr, false, true},
@@ -1625,7 +1666,7 @@ Row rows[] = {
     {TAB_AUDIO, "Speaker layout", &opts.audio_output, 0, 3, 1, tx_audio_output,
      "The speakers the game mixes for. Mono/Stereo changes live on stereo output; channel layout changes need a restart.", hn_audio_output, true, true},
     {TAB_AUDIO, "Microphone", &opts.mic, 0, 2 + kMaxMics, 1, tx_mic,
-     "What the ocarina hears when the game's microphone option is on (playing an instrument, or humming).", hn_mic, false,
+     "What the flute hears when the game's microphone option is on (playing an instrument, or humming).", hn_mic, false,
      true},
 
     // Gameplay
@@ -1666,7 +1707,7 @@ Row rows[] = {
     {TAB_GAMEPLAY, "Text speed", &opts.text_speed, 0, 3, 1, tx_text_speed,
      "How fast the letters of dialogue and other messages appear.", hn_text_speed, false, true},
     {TAB_GAMEPLAY, "Text size", &opts.text_size, 0, 4, 1, tx_text_size,
-     "How large the text of dialogue, Navi and signs is drawn.", hn_text_size, false, true},
+     "How large the text of dialogue, the guide and signs is drawn.", hn_text_size, false, true},
     {TAB_GAMEPLAY, "Skip title screen", &opts.skip_title, 0, 1, 1, tx_onoff,
      "Starts a launch with the most recent saved game: presses through the title screen and its file list. Does nothing "
      "until the game has a save. Applies after a restart.", nullptr, true, true},
@@ -1678,7 +1719,7 @@ Row rows[] = {
      "Shows \"Playing Longshot\" and the time played in your Discord status, while Discord runs on this PC.", nullptr, false,
      true},
     {TAB_GAMEPLAY, "Skip opening", &opts.skip_opening, 0, 1, 1, tx_onoff,
-     "Skips the new-game opening (the story movie and Navi waking Link) and leaves later cutscenes, the Deku Tree "
+     "Skips the new-game opening (the story movie and the guide waking the hero) and leaves later cutscenes, the tree dungeon "
      "meeting, and the title screen alone.", nullptr, false, true},
 
     // Controls (17 rows; Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows)
@@ -1738,10 +1779,10 @@ Row rows[] = {
      "The button icons the game shows, in its texts and menus: those of this controller, for the buttons your controls "
      "put each action on.", hn_prompts, true, true},
     {TAB_CONTROLS, "Walk mode", &opts.walk_mode, 0, 1, 1, tx_walk_mode,
-     "How the Walk key makes Link walk with the movement keys: while it is held, or from one press to the next. It is Caps "
+     "How the Walk key makes the hero walk with the movement keys: while it is held, or from one press to the next. It is Caps "
      "Lock unless the Controls page changes it.", hn_walk_mode, false, true},
     {TAB_CONTROLS, "Walk speed", &opts.walk_speed, 15, 90, 5, tx_percent,
-     "How far the movement keys tilt the stick while Link walks, in percent of the whole way. Controllers, the mouse and "
+     "How far the movement keys tilt the stick while the hero walks, in percent of the whole way. Controllers, the mouse and "
      "the camera keys are not changed.", nullptr, false, true},
     {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page)
      "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's "
@@ -1757,22 +1798,22 @@ Row rows[] = {
     // Debug: the tools' switch, the tools themselves below it while they are on (cheat: menu_tick does what they do), then the
     // developer's rows
     {TAB_DEBUG, "Debug tools", &opts.debug_tools, 0, 1, 1, tx_onoff,
-     "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and "
-     "movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage.", nullptr, false, true},
+     "Testing tools: no-clip flight, a free camera, teleport, the hero's age, the inventory, the clock, heart protection and "
+     "movement speed. Off puts flight, the free camera and heart protection away and the hero back to his own speed and damage.", nullptr, false, true},
     {TAB_DEBUG, "Heart protection", nullptr, 0, 0, 0, nullptr,
-     "Protects Link's hearts. Hits can still knock him back.", nullptr, false, true, 0},
+     "Protects the hero's hearts. Hits can still knock him back.", nullptr, false, true, 0},
     {TAB_DEBUG, "Autosave:", &opts.transition_autosave, 0, 1, 1, tx_onoff,
      "Works with Debug tools off. Turning it off skips supported autosaves. You can still save manually.", nullptr, false, true},
     {TAB_DEBUG, "Damage taken", &opts.damage_taken, 0, 3, 1, tx_damage_taken,
-     "How much health Link loses from a hit. Normal is unchanged. Half rounds up to the next quarter heart. "
+     "How much health the hero loses from a hit. Normal is unchanged. Half rounds up to the next quarter heart. "
      "Changes apply at once; healing is unchanged. Heart protection takes priority. Debug tools Off makes it Normal "
      "until they are on again.", nullptr, false, true},
     {TAB_DEBUG, "No-clip flight", nullptr, 0, 0, 0, nullptr,
      "Enable double-tap Jump for takeoff and landing. Hold Jump to climb or L to descend.", nullptr, false, true, 1},
     {TAB_DEBUG, "Mark position", nullptr, 0, 0, 0, nullptr,
-     "Remember Link's position for this loaded scene.", nullptr, false, true, 2},
+     "Remember the hero's position for this loaded scene.", nullptr, false, true, 2},
     {TAB_DEBUG, "Return to mark", nullptr, 0, 0, 0, nullptr,
-     "Teleport Link to the marked position in the current scene.", nullptr, false, true, 3},
+     "Teleport the hero to the marked position in the current scene.", nullptr, false, true, 3},
     {TAB_DEBUG, "Set time", nullptr, 0, 0, 0, nullptr,
      "Choose an hour with Left or Right. Enter sets the world clock.", nullptr, false, true, 4},
     {TAB_DEBUG, "Inventory item", nullptr, 0, 0, 0, nullptr,
@@ -1782,13 +1823,13 @@ Row rows[] = {
     {TAB_DEBUG, "Free camera", nullptr, 0, 0, 0, nullptr,
      "Move and look with your usual controls. Page Up / Page Down or R / L changes height.", nullptr, false, true, 7},
     {TAB_DEBUG, "Teleport", nullptr, 0, 0, 0, nullptr,
-     "Opens the map list. Link travels through the game's own map change, in his current age.", nullptr, false, true, 8},
+     "Opens the map list. The hero travels through the game's own map change, in his current age.", nullptr, false, true, 8},
     {TAB_DEBUG, "Switch age", nullptr, 0, 0, 0, nullptr,
-     "Swaps Link between child and adult and reloads this map in the other age (the Market when this map has no match).", nullptr, false, true, 9},
+     "Swaps the hero between child and adult and reloads this map in the other age (the Market when this map has no match).", nullptr, false, true, 9},
     {TAB_DEBUG, "Inventory", nullptr, 0, 0, 0, nullptr,
      "Enter opens the inventory editor: unlock or relock equipment, items, upgrades and quest items, and change amounts.", nullptr, false, true, 10},
     {TAB_DEBUG, "Movement speed", nullptr, 0, 0, 0, nullptr,
-     "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.", nullptr, false, true, 11},
+     "How fast the hero walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.", nullptr, false, true, 11},
     {TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     // (longshot, first under the heading: debug_rows lists only those) the zip for the "Submit your pipelines" issue: share_pipeline_list, pipeline_share.h
     {TAB_DEBUG, "Save my pipeline list", nullptr, 0, 0, 0, nullptr,
@@ -1837,8 +1878,8 @@ constexpr int kQuitRow = sizeof rows / sizeof rows[0] - 1;
 constexpr int kRestartRow = kQuitRow - 1;
 constexpr int kBugReportRow = kRestartRow - 1;
 const Row* pending = nullptr;   // (Restart or Quit: shows Confirm until its second press)
-bool cheats_env = false;   // (HOS_OOT_CHEATS=1: on whatever the Debug tab says)
-/// The debug tools: the Debug tab's row, or HOS_OOT_CHEATS=1
+bool cheats_env = false;   // (HOS_GAME_CHEATS=1: on whatever the Debug tab says)
+/// The debug tools: the Debug tab's row, or HOS_GAME_CHEATS=1
 bool cheats_on() { return cheats_env || opts.debug_tools; }
 std::atomic<bool> transition_autosave_enabled{true};
 void sync_transition_autosave() {
@@ -1849,51 +1890,51 @@ std::atomic<int> protect_hearts{-1};
 std::atomic<int> player_flight{-1};
 std::atomic<int> free_camera{0};
 std::atomic<int> cheat_action{0};
-std::atomic<int> link_age{-1};
-// (Movement speed: the choice, an index of link_speeds; the game side reads it in percent, HOS_OPT_CHEAT_SPEED)
-constexpr int link_speeds[] = {100, 125, 150, 200, 300};
-constexpr const char* link_speed_names[] = {"1x", "1.25x", "1.5x", "2x", "3x"};
-constexpr int kLinkSpeeds = sizeof link_speeds / sizeof link_speeds[0];
-std::atomic<int> link_speed{0};   // (the game side's report, OOT_CHEAT_AGE_ID: 0 child, 1 adult, -1 no save loaded)
+std::atomic<int> hero_age{-1};
+// (Movement speed: the choice, an index of hero_speeds; the game side reads it in percent, HOS_OPT_CHEAT_SPEED)
+constexpr int hero_speeds[] = {100, 125, 150, 200, 300};
+constexpr const char* hero_speed_names[] = {"1x", "1.25x", "1.5x", "2x", "3x"};
+constexpr int kHeroSpeeds = sizeof hero_speeds / sizeof hero_speeds[0];
+std::atomic<int> hero_speed{0};   // (the game side's report, GAME_CHEAT_AGE_ID: 0 child, 1 adult, -1 no save loaded)
 int clock_hour = 12;
 int pouch_item = 0;
 int pouch_delta = 1;
-constexpr const char* pouch_items[] = {"Deku Seeds", "Deku Nuts", "Deku Sticks", "Bombs", "Arrows"};
+constexpr const char* pouch_items[] = {"Seeds", "Nuts", "Sticks", "Bombs", "Arrows"};
 constexpr int kPouchItems = sizeof pouch_items / sizeof pouch_items[0];
-// (teleport list: generated by work/oot-teleport-tools/write_destinations.py)
-// (the order of oot_destinations in host/hos_main.c; Enter sends 1000 + the index)
+// (teleport list: generated by work/game-teleport-tools/write_destinations.py)
+// (the order of game_destinations in host/hos_main.c; Enter sends 1000 + the index)
 constexpr const char* teleport_names[] = {
-    "Kokiri Forest",
-    "Hyrule Field",
-    "Kakariko Village",
+    "First Forest",
+    "Open Field",
+    "Village",
     "Market",
-    "Hyrule Castle",
-    "Lost Woods",
-    "Sacred Forest Meadow",
-    "Lake Hylia",
+    "Castle",
+    "Forest Maze",
+    "Forest Meadow",
+    "Lake",
     "Graveyard",
-    "Death Mountain Trail",
-    "Death Mountain Crater",
-    "Goron City",
-    "Zora's River",
-    "Zora's Domain",
-    "Zora's Fountain",
-    "Gerudo Valley",
-    "Gerudo Fortress",
-    "Haunted Wasteland",
-    "Desert Colossus",
-    "Inside the Deku Tree",
-    "Dodongo's Cavern",
-    "Jabu-Jabu's Belly",
-    "Forest Temple",
-    "Fire Temple",
-    "Water Temple",
-    "Shadow Temple",
-    "Spirit Temple",
-    "Bottom of the Well",
-    "Ice Cavern",
-    "Gerudo Training Ground",
-    "Ganon's Castle"};
+    "Mountain Trail",
+    "Mountain Crater",
+    "Mountain Town",
+    "River",
+    "Water Town",
+    "Spring",
+    "Canyon",
+    "Desert Fortress",
+    "Desert",
+    "Desert Ruins",
+    "Tree Dungeon",
+    "Cavern Dungeon",
+    "Fish Dungeon",
+    "Forest Dungeon",
+    "Fire Dungeon",
+    "Water Dungeon",
+    "Shadow Dungeon",
+    "Desert Dungeon",
+    "Well",
+    "Ice Cave",
+    "Training Ground",
+    "Last Castle"};
 constexpr const char* teleport_notes[] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "adult only", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
 struct TeleportSection { const char* name; int first; };
 constexpr TeleportSection teleport_sections[] = {{"Overworld", 0}, {"Dungeons", 19}};
@@ -1935,19 +1976,19 @@ int teleport_step_rows(int i, int rows) {
     }
     return i;
 }
-// the Inventory page (gpu/vk/oot_cheat_items.h): items and their section headings, counts from the game side
-#define OOT_MENU_ITEM_LABEL(label, name, kind) label,
-#define OOT_MENU_ITEM_KIND(label, name, kind) kind,
-#define OOT_MENU_NO_SECTION(name)
-constexpr const char* item_names[] = {OOT_CHEAT_ITEMS(OOT_MENU_NO_SECTION, OOT_MENU_ITEM_LABEL)};
-constexpr unsigned char item_kinds[] = {OOT_CHEAT_ITEMS(OOT_MENU_NO_SECTION, OOT_MENU_ITEM_KIND)};
+// the Inventory page (gpu/vk/game_cheat_items.h): items and their section headings, counts from the game side
+#define GAME_MENU_ITEM_LABEL(label, name, kind) label,
+#define GAME_MENU_ITEM_KIND(label, name, kind) kind,
+#define GAME_MENU_NO_SECTION(name)
+constexpr const char* item_names[] = {GAME_CHEAT_ITEMS(GAME_MENU_NO_SECTION, GAME_MENU_ITEM_LABEL)};
+constexpr unsigned char item_kinds[] = {GAME_CHEAT_ITEMS(GAME_MENU_NO_SECTION, GAME_MENU_ITEM_KIND)};
 constexpr int kItems = sizeof item_names / sizeof item_names[0];
 // (each section's first item: a counter that a section heading reads and an item bumps)
 constexpr int item_section_count() {
     int n = 0;
-#define OOT_MENU_COUNT_SECTION(title) n++;
-#define OOT_MENU_SKIP_ITEM(label, name, kind)
-    OOT_CHEAT_ITEMS(OOT_MENU_COUNT_SECTION, OOT_MENU_SKIP_ITEM)
+#define GAME_MENU_COUNT_SECTION(title) n++;
+#define GAME_MENU_SKIP_ITEM(label, name, kind)
+    GAME_CHEAT_ITEMS(GAME_MENU_COUNT_SECTION, GAME_MENU_SKIP_ITEM)
     return n;
 }
 constexpr int kItemSections = item_section_count();
@@ -1955,13 +1996,13 @@ struct ItemSections { TeleportSection s[kItemSections]; };
 constexpr ItemSections make_item_sections() {
     ItemSections r{};
     int section = 0, item = 0;
-#define OOT_MENU_ADD_SECTION(title) r.s[section].name = title, r.s[section].first = item, section++;
-#define OOT_MENU_ADD_ITEM(label, name, kind) item++;
-    OOT_CHEAT_ITEMS(OOT_MENU_ADD_SECTION, OOT_MENU_ADD_ITEM)
+#define GAME_MENU_ADD_SECTION(title) r.s[section].name = title, r.s[section].first = item, section++;
+#define GAME_MENU_ADD_ITEM(label, name, kind) item++;
+    GAME_CHEAT_ITEMS(GAME_MENU_ADD_SECTION, GAME_MENU_ADD_ITEM)
     return r;
 }
 constexpr ItemSections item_sections = make_item_sections();
-std::atomic<int> item_counts[kItems];   // (-1 until the game side reports: OOT_CHEAT_ITEM_BASE + i)
+std::atomic<int> item_counts[kItems];   // (-1 until the game side reports: GAME_CHEAT_ITEM_BASE + i)
 // (2026-12-20, INV2) Item edits queued, not one slot. The game takes one action a frame from cheat_action, so presses made
 // before it took one replaced each other: an amount moved by one whatever the presses, and the page kept the old count until
 // the game's next report reached a reopened menu (a player's report). Each press is queued now (an item's amount presses in a
@@ -1982,11 +2023,11 @@ void item_edit(int item, int op) {
         bool joined = false;
         if (op != 200 && !item_q.empty()) {   // (the last queued one this item's amount too: added up, within -63..63)
             int& last = item_q.back();
-            const int li = (last - OOT_CHEAT_ITEM_ACTION) / 256, lop = (last - OOT_CHEAT_ITEM_ACTION) % 256;
+            const int li = (last - GAME_CHEAT_ITEM_ACTION) / 256, lop = (last - GAME_CHEAT_ITEM_ACTION) % 256;
             const int sum = lop + op - 64;
             if (li == item && lop != 200 && sum >= 1 && sum <= 127) last += op - 64, joined = true;
         }
-        if (!joined && item_q.size() < 256) item_q.push_back(OOT_CHEAT_ITEM_ACTION + item * 256 + op);
+        if (!joined && item_q.size() < 256) item_q.push_back(GAME_CHEAT_ITEM_ACTION + item * 256 + op);
     }
     item_counts[item].store(op == 200 ? (have > 0 ? 0 : 1) : std::max(0, have + op - 64), std::memory_order_relaxed);
     item_hold_until[item].store(item_now_ns() + 1500000000LL, std::memory_order_relaxed);
@@ -2016,15 +2057,15 @@ std::string cheat_value(int i) {
     case 5: return pouch_items[pouch_item];
     case 6: return snprintf(t, sizeof t, "%+d", pouch_delta), t;
     case 7: return tx_onoff(free_camera.load());
-    case 11: return link_speed_names[std::clamp(link_speed.load(), 0, kLinkSpeeds - 1)];
+    case 11: return hero_speed_names[std::clamp(hero_speed.load(), 0, kHeroSpeeds - 1)];
     default: return "";
     }
 }
 /// The tools that choose with Left and Right (arrows at their value's ends): Set time, Inventory item, Change quantity,
 /// Movement speed
 bool cheat_chooses(int i) { return i == 4 || i == 5 || i == 6 || i == 11; }
-/// Switch age as Kid | Adult, Link's age lit: once the game side has said it (a save loaded)
-bool age_shown(int i) { return i == 9 && link_age.load(std::memory_order_relaxed) >= 0; }
+/// Switch age as Kid | Adult, the hero's age lit: once the game side has said it (a save loaded)
+bool age_shown(int i) { return i == 9 && hero_age.load(std::memory_order_relaxed) >= 0; }
 /// What confirm does on a tool's row, for its prompt (nullptr: nothing)
 const char* cheat_confirm(int i) {
     static const char* const says[kCheatRows] = {"Toggle", "Toggle", "Apply", "Apply", "Set", nullptr, "Apply", "Toggle", "Open list",
@@ -2135,6 +2176,8 @@ bool intel_compiler_row() {
 bool laptop_row() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }   // (Set up for a weak laptop)
 bool is_laptop_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Set up for a weak laptop"); }
 #ifdef __PROSPERO__
+/// The rows below Frame generation, shown with its 2x only (LSG1, FG120)
+[[gnu::noinline, gnu::const]] static bool fg_row(const int* v) { return v == &opts.framegen_by || v == &opts.framegen_120; }
 // (2026-12-07, PS5_MENU_SAFE) Hide PC-only and profile/boot-breaking rows on PS5 so the in-game menu can never
 // softlock startup (vsync=1), wipe dlss=3 / FSR3+FG pairing, trigger OOM (astc_as_rgba8, 4K output), or break
 // env-managed scaling/pacing/threading. Safe live options (Sharpness, FrameGen Off/2x, CRT, HDR, Aniso, Shadow res,
@@ -2148,13 +2191,14 @@ bool ps5_row_allowed(int i) {
         return true;
     }
     if (v == &opts.preset || v == &opts.ultrawide || v == &opts.handheld ||
-        v == &opts.dlss || v == &opts.dlss_model || v == &opts.resolution ||
+        v == &opts.dlss_model || v == &opts.resolution ||
         v == &opts.pace ||
         v == &opts.fullscreen || v == &opts.vsync || v == &opts.upscale || v == &opts.wide_menus ||
         v == &opts.gpu_device || v == &opts.threaded_rendering)
         return false;
     if (v == &opts.crt_lines && opts.crt_filter == 0) return false;
-    if (v == &opts.framegen_by && opts.framegen != 2) return false;   // (LSG1: who makes the 2x frame)
+    if (fg_row(v) && opts.framegen != 2) return false;   // (LSG1: who makes the 2x frame; FG120: to 120)
+    if (v == &opts.dlss && opts.framegen != 0) return false;   // (UP1: frame generation needs what FSR works out)
     if (v == &opts.mute_background || v == &output_pick) return false;
     if (v == &opts.realtime || v == &opts.discord || v == &opts.menu_size) return false;
     if (v == &opts.pad_background || v == &opts.mouse_native || v == &opts.mouse_sens ||
@@ -2289,14 +2333,14 @@ const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", 
                                            "note_l", "note_r", "note_a", "note_y", "note_x", "walk"};
 bool can_bind() { return host && host->binding && host->bind && host->pad_raw; }
 const char* tx_pad_layout(int v) {
-    static const char* t[] = {"Nintendo (Def)", "Xbox / PC", "Swap Face", "Custom"};
+    static const char* t[] = {"Original (Def)", "Xbox / PC", "Swap Face", "Custom"};
     return t[std::min(std::max(v, 0), 3)];
 }
 void apply_pad_layout(int layout) {
     if (!can_bind() || layout < 0 || layout > 2) return;
     static const int face[4] = {HOS_SW_A, HOS_SW_B, HOS_SW_X, HOS_SW_Y};
     static const int want[3][4] = {
-        {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST},   // Nintendo (Default: Bottom=B, Right=A, Top=X, Left=Y)
+        {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST},   // Original (Default: Bottom=B, Right=A, Top=X, Left=Y)
         {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH},   // Xbox / PC Standard (Bottom=A, Right=B, Left=X, Top=Y)
         {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_NORTH, HOS_PAD_WEST},   // Swap Face Buttons (Bottom=A, Right=B, Top=X, Left=Y)
     };
@@ -2470,7 +2514,7 @@ void save() {
         fprintf(f, "options_version=6\n");
         fputs(others.c_str(), f);
         if (!can_bind()) fputs(kept.c_str(), f);
-        for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the ocarina note rows do)
+        for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the flute note rows do)
             if (i < HOS_SW_N || (i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X)) {
                 const int alternate = host->binding(HOS_BIND_PAD, i, 1);
                 fprintf(f, "pad_%s=%d", bind_names[i], host->binding(HOS_BIND_PAD, i, 0));
@@ -2572,7 +2616,7 @@ void prompts_at_once(const Row& r) {
 
 // ---- (longshot) Save my pipeline list (the Debug tab, under Developer): longshot_pipeline_states.bin and the "Submit your pipelines" issue's
 // template, filled in from this run, zipped into the Downloads folder (pipeline_share.h; the builders do the same with
-// nx2/pipeline_share.py). Then the report on the clipboard, the folder shown and the issue opened in the browser, where the platform
+// recomp/pipeline_share.py). Then the report on the clipboard, the folder shown and the issue opened in the browser, where the platform
 // has them; never with HOS_HEADLESS (no screen to show them on). Nothing is uploaded: the player attaches the zip ----
 namespace ps = pipeline_share;
 std::string share_said;    // (the help box's line after a save: where the zip went and what to do, or why there is none)
@@ -2595,7 +2639,7 @@ void share_finish() {
 }
 bool is_share_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Save my pipeline list"); }
 // (longshot) Set up for a weak laptop (the Debug tab, integrated graphics: row_shown): Minimum's rows and mip trimming, then
-// lighter still. An i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB shared) ran Kokiri Forest and the Deku Tree at 3-6 fps
+// lighter still. An i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB shared) ran the first forest and the tree dungeon at 3-6 fps
 // with 120-200 ms of GPU time a frame on the game's own dynamic resolution, docked at 2048 x 1152
 bool laptop_applied = false;
 void weak_laptop_apply() {
@@ -3001,9 +3045,16 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (row_fixed(r.value)) return;
     // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own steps)
     // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
+#ifdef __PROSPERO__   // (2026-12-24, UP1: FSR 3.1 or Off, nothing else)
+    if (r.value == &opts.dlss) v = *r.value == ur::OFF ? ur::FSR3 : ur::OFF;
+#else
     if (r.value == &opts.dlss) v = ur::step_engine(upscaler(), dir, upscalers_available());
+#endif
     if (r.value == &opts.reactive) env_release(&opts.reactive);
-    if (r.value == &opts.res_scale) env_release(&opts.res_scale);
+    if (r.value == &opts.res_scale) {
+        env_release(&opts.res_scale);
+        ps5_drs::note_menu_edit();   // (TURBO1 Phase 3) re-sync DRS ceiling when user changes Render scale
+    }
 #ifdef __PROSPERO__
     // (2026-12-07, PS5_MENU_SAFE) Frame generation on 60 Hz PS5 only toggles Off (0) <-> 2x (2), never >2x or Auto.
     if (r.value == &opts.framegen) {
@@ -3190,11 +3241,11 @@ const Control controls[] = {{HOS_SW_A, "A"}, {HOS_SW_B, "B"}, {HOS_SW_X, "X"}, {
                             {HOS_KEY_MOVE_DOWN, "Move back"}, {HOS_KEY_MOVE_LEFT, "Move left"},
                             {HOS_KEY_MOVE_RIGHT, "Move right"}, {HOS_KEY_CAM_UP, "Camera up"},
                             {HOS_KEY_CAM_DOWN, "Camera down"}, {HOS_KEY_CAM_LEFT, "Camera left"},
-                            {HOS_KEY_CAM_RIGHT, "Camera right"}, {HOS_KEY_WALK, "Walk"}, {HOS_KEY_OC_NOTE_L, "Ocarina note (L)"},
-                            {HOS_KEY_OC_NOTE_R, "Ocarina note (R)"}, {HOS_KEY_OC_NOTE_A, "Ocarina note (A)"},
-                            {HOS_KEY_OC_NOTE_Y, "Ocarina note (Y)"}, {HOS_KEY_OC_NOTE_X, "Ocarina note (X)"}};
+                            {HOS_KEY_CAM_RIGHT, "Camera right"}, {HOS_KEY_WALK, "Walk"}, {HOS_KEY_OC_NOTE_L, "Flute note (L)"},
+                            {HOS_KEY_OC_NOTE_R, "Flute note (R)"}, {HOS_KEY_OC_NOTE_A, "Flute note (A)"},
+                            {HOS_KEY_OC_NOTE_Y, "Flute note (Y)"}, {HOS_KEY_OC_NOTE_X, "Flute note (X)"}};
 constexpr int kControls = sizeof controls / sizeof controls[0];   // (then "Reset to defaults")
-// (the stick's and camera's directions and Walk: keys only; the ocarina's note rows take a gamepad input too, host/nn_hid.c)
+// (the stick's and camera's directions and Walk: keys only; the flute's note rows take a gamepad input too, host/nn_hid.c)
 bool keys_only(int i) {
     return i < kControls && ((controls[i].button >= HOS_KEY_MOVE_UP && controls[i].button <= HOS_KEY_CAM_RIGHT) ||
                              controls[i].button == HOS_KEY_WALK);
@@ -3753,8 +3804,8 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
             choice_cell(c, va, vb, laptop_applied ? "Applied" : "Apply", selected, false, false);
         } else if (r.cheat == 0 || r.cheat == 1 || r.cheat == 7) {
             halves_cell(c, va, vb, "Off", "On", cheat_value(r.cheat) == "On", selected, false);
-        } else if (age_shown(r.cheat)) {   // (Link's age now: the other half switches)
-            halves_cell(c, va, vb, "Kid", "Adult", link_age.load(std::memory_order_relaxed) == 1, selected, false);
+        } else if (age_shown(r.cheat)) {   // (the hero's age now: the other half switches)
+            halves_cell(c, va, vb, "Kid", "Adult", hero_age.load(std::memory_order_relaxed) == 1, selected, false);
         } else {
             const std::string v = cheat_value(r.cheat);
             choice_cell(c, va, vb, v.empty() ? cheat_button_text(r.cheat) : v, selected, cheat_chooses(r.cheat), cheat_chooses(r.cheat), r.cheat == 9);
@@ -3882,7 +3933,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
     if (r.cheat >= 0 && cheat_is_toggle(r.cheat)) {
         halves_cell(c, va, vb, "Off", "On", tool == "On", selected, false);
     } else if (r.cheat >= 0 && age_shown(r.cheat)) {
-        halves_cell(c, va, vb, "Kid", "Adult", link_age.load(std::memory_order_relaxed) == 1, selected, false);
+        halves_cell(c, va, vb, "Kid", "Adult", hero_age.load(std::memory_order_relaxed) == 1, selected, false);
     } else if (r.cheat >= 0 && !tool.empty()) {
         choice_cell(c, va, vb, tool, selected, cheat_chooses(r.cheat), cheat_chooses(r.cheat));
     } else if (r.cheat >= 0 && *cheat_button_text(r.cheat)) {
@@ -4164,8 +4215,8 @@ void draw_controls(ui::Ctx& c) {
                              "selected input and Delete clears it. A button's only gamepad input stays with it: it does not move into "
                              "another's empty Input 2. The game's button icons follow after a restart.";
     const char* hint = page_row ? (page_row->hint ? page_row->hint(*page_row->value, -1) : nullptr)
-                                : "Gamepad: the D-pad moves, A binds, B goes back. Ocarina note keys are only notes while "
-                                  "the ocarina waits for one; away from it they do their other jobs.";
+                                : "Gamepad: the D-pad moves, A binds, B goes back. Flute note keys are only notes while "
+                                  "the flute waits for one; away from it they do their other jobs.";
     float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;   // (the rows end above the prompts)
     if (narrow) {
         bottom = std::min(bar_top, c.h - c.safe) - 200 * s;
@@ -4417,7 +4468,7 @@ void draw_teleport(ui::Ctx& c) {
     const char* const note = teleport_notes[teleport_choice];
     if (!narrow)
         help_box(c, hx0, hx1, std::max(hh + 26 * s, c.h * .30f), teleport_names[teleport_choice],
-                 "Select a destination, then Travel (or Enter) to go to its map entrance. Link keeps his current age.", note, nullptr, 0,
+                 "Select a destination, then Travel (or Enter) to go to its map entrance. The hero keeps his current age.", note, nullptr, 0,
                  false, hh + 18 * s, bar - 12 * s);
     // (as many columns as fit the longest name and its tag, at most 4; each section under its heading, the cards scrolled to
     // keep the selected one in view)
@@ -5124,7 +5175,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
 
 /// The start-up screen: the logo, the wordmark, what the start is doing, a bar, on a warm dark. A little below the middle; what
 /// is under the logo at 0.86 of the logo's scale. startup_fade, 0 to 1, darkens it all to black as it ends
-// (2026-12-13, DEVLOAD1, LOADICON2: opt-in) RX_VK_MINIMAL_LOADSCREEN=1: black, the game's Triforce loading icon in the bottom right, its glow
+// (2026-12-13, DEVLOAD1, LOADICON2: opt-in) RX_VK_MINIMAL_LOADSCREEN=1: black, the game's emblem loading icon in the bottom right, its glow
 // breathing and its three pieces lit in turn (top, right, left), as a console title's loading screen; the fade to black as ever.
 // The layers: vk_imgui.cpp load_dev_icon
 void draw_dev_startup(ui::Ctx& c) {
@@ -5143,7 +5194,7 @@ void draw_dev_startup(ui::Ctx& c) {
         };
         const float breath = 0.5f + 0.5f * std::sin(t * 2.2f);
         layer(0, 1.0f, ui::rgba(255, 214, 120, (int)(60 + 70 * breath)));   // (the glow)
-        layer(1, 1.0f, ui::rgba(150, 118, 64, 255));                         // (the Triforce, dim gold)
+        layer(1, 1.0f, ui::rgba(150, 118, 64, 255));                         // (the emblem, dim gold)
         for (int k = 0; k < 3; k++) {   // (each piece lit in turn: a 1.8 s round, a third apart)
             const float ph = std::cos(6.2831853f * (t / 1.8f - k / 3.0f));
             const float lit = ph > 0 ? ph * ph : 0.0f;
@@ -5211,7 +5262,8 @@ void draw_startup(ui::Ctx& c) {
         if (!v.hint.empty()) ui::text_centre(c, c.f.body, 15.5f * k, ImVec2(cx, by + 92 * k), ui::kDim, v.hint.c_str());
     }
     {
-        const std::string& cf = credit_full();
+        // (2026-12-25) the start-up screen's credit line: the names only, without the "Free & Open Source" tail
+        const std::string& cf = credit_short();
         const float cpx = ui::fit_px(16 * k, 11 * k, 0.5f * k, w - 2 * c.safe,
                                      [&](float p) { return ui::size_of(c.f.body, p, cf.c_str()).x; });
         ui::text_centre(c, c.f.body, cpx > 0 ? cpx : 11 * k, ImVec2(cx, h - c.safe - 28 * s), ui::kDim, cf.c_str());
@@ -5223,6 +5275,10 @@ void draw_startup(ui::Ctx& c) {
 } // namespace
 
 void startup_fade_to(float f) { startup_fade.store(f, std::memory_order_relaxed); }
+
+// (VT1) The label digest, for the start-up path (vk_main.cpp started_up): see label_digest above. Exposed here so it is
+// computed where the lines live; the caller mixes it into the build-string word it already forms.
+uint64_t rx_vk_label_word() { return label_digest(); }
 
 // (longshot, #1886) The Upscaler row's one-time questions: NVIDIA's NGX started (dlss_probe), AMD's FSR 4 loaded
 // (fsr4_probe), Intel's XeSS context made once (xess_probe), FSR 3.1's GPU check. They were asked at the menu's first open, on the frame's thread, and NGX's start
@@ -5283,10 +5339,10 @@ void menu_init() {
         if (r.value == &opts.fps_cap) r.lo = -1, r.hi = 0, r.step = 1;
     }
 #endif
-    const char* cheats = getenv("HOS_OOT_CHEATS");
+    const char* cheats = getenv("HOS_GAME_CHEATS");
     cheats_env = cheats && !strcmp(cheats, "1");
     if (cheats_env) {
-        const char* hearts = getenv("HOS_OOT_PROTECT_HEARTS");
+        const char* hearts = getenv("HOS_GAME_PROTECT_HEARTS");
         protect_hearts.store(hearts && !strcmp(hearts, "1"));
     }
     if (FILE* f = fopen(ini_path().c_str(), "r")) {
@@ -5426,6 +5482,7 @@ void menu_init() {
     }
     if (const char* e = getenv("RX_VK_FRAMEGEN"); e && *e && atoi(e) == 0) env_override(&opts.framegen, 0);
     if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) env_override(&opts.framegen, std::min(std::max(atoi(e), 1), 2));
+    if (framegen_120_test()) env_override(&opts.framegen_120, 1), env_override(&opts.framegen, 2), env_override(&opts.fps_cap, 0);   // (FG120)
     if (const char* e = getenv("HOS_FPS_MAX"); e && *e) env_override(&opts.fps_cap, atoi(e) == 30 ? -1 : 0);
     else if (const char* e = getenv("HOS_PERF_30"); e && *e) env_override(&opts.fps_cap, atoi(e) != 0 ? -1 : 0);
 #else
@@ -5572,7 +5629,9 @@ bool resolution_auto() {
 }
 int resolution_scale() {
 #ifdef __PROSPERO__
-    return std::clamp(opts.res_scale, 35, 100) * 100;
+    const int ceil_p = std::clamp(opts.res_scale, 35, 100);
+    const int drs_p = ps5_drs::active_scale_pct();
+    return (drs_p > 0 ? std::min(drs_p, ceil_p) : ceil_p) * 100;
 #else
     const float s = upscaler_rows::percent(ur::snap_render(upscaler(), opts.resolution)) / 100.0f;
     return s > 0 ? (int)(twelfths(s) * 10000.0f / 12.0f + 0.5f) : 0;   // (the twelfth game_size labels)
@@ -5607,14 +5666,14 @@ void menu_set_gpu_count(int count) {
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
 bool scene_tonemap_on() { return dev.hdr && opts.hdr == 2 && opts.hdr_tonemap == 1; }
 // (the tools off on the Debug tab: flight, the free camera and heart protection put away; -1, heart protection never set, is the
-// host's own HOS_OOT_PROTECT_HEARTS)
+// host's own HOS_GAME_PROTECT_HEARTS)
 int menu_heart_protection() {
     const int v = protect_hearts.load(std::memory_order_relaxed);
     return cheats_on() || v < 0 ? v : 0;
 }
 int menu_player_flight() { return cheats_on() ? player_flight.load(std::memory_order_relaxed) : -1; }
 int menu_free_camera() { return cheats_on() ? free_camera.load(std::memory_order_relaxed) : 0; }
-int menu_link_speed() { return cheats_on() ? link_speeds[std::clamp(link_speed.load(std::memory_order_relaxed), 0, kLinkSpeeds - 1)] : 100; }
+int menu_hero_speed() { return cheats_on() ? hero_speeds[std::clamp(hero_speed.load(std::memory_order_relaxed), 0, kHeroSpeeds - 1)] : 100; }
 /// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
 /// Auto the one for the card's memory tier, the preset's (opts.budget) or else Auto's own for this PC (auto_choice): the
 /// game's on Minimum and Low (4 and 6 GB, where 113 MB is a lot), 2200 on Balanced (8 GB), 3072 from High (12 GB) up
@@ -5631,7 +5690,7 @@ int menu_take_cheat_action() {
         if (!item_q.empty()) {
             const int a = item_q.front();
             item_q.pop_front();
-            const int i = (a - OOT_CHEAT_ITEM_ACTION) / 256;
+            const int i = (a - GAME_CHEAT_ITEM_ACTION) / 256;
             if (i >= 0 && i < kItems) item_hold_until[i].store(item_now_ns() + 1000000000LL, std::memory_order_relaxed);
             return a;
         }
@@ -5751,13 +5810,13 @@ bool fps_take(int64_t now, int64_t shown, int64_t game, int64_t* next, int64_t* 
 // inside menu_tick's frame on the same thread does not lock itself out
 std::recursive_mutex menu_mu;
 void menu_option_set(int id, int value) {
-    if (id == OOT_CHEAT_AGE_ID) {   // (Link's age: the Switch age row shows it)
-        if (link_age.exchange(value, std::memory_order_relaxed) != value && page == 0 && cur_tab == TAB_DEBUG) menu_refresh = true;
+    if (id == GAME_CHEAT_AGE_ID) {   // (the hero's age: the Switch age row shows it)
+        if (hero_age.exchange(value, std::memory_order_relaxed) != value && page == 0 && cur_tab == TAB_DEBUG) menu_refresh = true;
         return;
     }
-    if (id >= OOT_CHEAT_ITEM_BASE && id < OOT_CHEAT_ITEM_BASE + kItems) {   // (the game side's inventory counts)
-        if (item_now_ns() < item_hold_until[id - OOT_CHEAT_ITEM_BASE].load(std::memory_order_relaxed)) return;   // (INV2: an edit under way)
-        if (item_counts[id - OOT_CHEAT_ITEM_BASE].exchange(value, std::memory_order_relaxed) != value && page == 4)
+    if (id >= GAME_CHEAT_ITEM_BASE && id < GAME_CHEAT_ITEM_BASE + kItems) {   // (the game side's inventory counts)
+        if (item_now_ns() < item_hold_until[id - GAME_CHEAT_ITEM_BASE].load(std::memory_order_relaxed)) return;   // (INV2: an edit under way)
+        if (item_counts[id - GAME_CHEAT_ITEM_BASE].exchange(value, std::memory_order_relaxed) != value && page == 4)
             menu_refresh = true;
         return;
     }
@@ -5993,7 +6052,7 @@ void cheat_press(int i, const bool* press, bool& changed) {
         changed = true;
     }
     if (i == 11 && (press[3] || press[4])) {   // (Movement speed: stops at 1x and 3x)
-        link_speed.store(std::clamp(link_speed.load() + (press[4] ? 1 : -1), 0, kLinkSpeeds - 1));
+        hero_speed.store(std::clamp(hero_speed.load() + (press[4] ? 1 : -1), 0, kHeroSpeeds - 1));
         changed = true;
     }
     if (i == 6 && (press[3] || press[4])) {
@@ -6010,8 +6069,8 @@ void cheat_press(int i, const bool* press, bool& changed) {
     }
     if (press[7] && i == 8) page = 3, teleport_follow = true, changed = true;
     if (press[7] && i == 10) page = 4, choose_inventory_filter(0), changed = true;
-    if (i == 9 && (press[3] || press[4])) {   // (Kid | Adult: Left Kid, Right Adult, a switch when Link is the other age)
-        const int age = link_age.load(std::memory_order_relaxed);
+    if (i == 9 && (press[3] || press[4])) {   // (Kid | Adult: Left Kid, Right Adult, a switch when the hero is the other age)
+        const int age = hero_age.load(std::memory_order_relaxed);
         if (age >= 0 && age != (press[4] ? 1 : 0)) {
             cheat_action.store(999);
             open_now = false;
@@ -6019,7 +6078,7 @@ void cheat_press(int i, const bool* press, bool& changed) {
         }
     }
     if (press[7] && i == 9) {
-        cheat_action.store(999);   // (host/hos_main.c OOT_AGE_ACTION)
+        cheat_action.store(999);   // (host/hos_main.c GAME_AGE_ACTION)
         open_now = false;
         changed = true;
     }
@@ -6119,7 +6178,7 @@ void menu_tick() {
         if (press[i]) pad_last = false;   // (the keys: their names in the prompts)
     }
     // (longshot) the gamepads, by position: Home, or Select and Start together, as Insert; the D-pad as the arrows; the
-    // buttons the Switch's A and B are bound to as Enter and Esc, as in the game (vk_menu_keys.h; with the Nintendo layout A
+    // buttons the Switch's A and B are bound to as Enter and Esc, as in the game (vk_menu_keys.h; with the original layout A
     // is the right face button), not while a binding waits for its button
     static uint32_t pad_held = 0;
     const uint32_t raw = mine && host && host->pad_raw ? host->pad_raw() : 0, pad_press = raw & ~pad_held;
@@ -6429,7 +6488,7 @@ void menu_tick() {
             } else if (i >= 0) {
                 const int columns = i < kControls && controls[i].button < HOS_SW_N &&
                                     controls[i].button != HOS_SW_PLUS && controls[i].button != HOS_SW_MINUS ? kCtlColumns : kCtlToggle;
-                if (ccol >= columns) ccol = kCtlKeyboard;   // (no toggle on pause, map, stick directions or ocarina notes)
+                if (ccol >= columns) ccol = kCtlKeyboard;   // (no toggle on pause, map, stick directions or flute notes)
                 if ((press[3] || press[4]) && i < kControls && !keys_only(i)) {
                     ccol = (ccol + columns + (press[3] ? -1 : 1)) % columns;
                     changed = true;

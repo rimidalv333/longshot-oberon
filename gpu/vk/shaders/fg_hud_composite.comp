@@ -49,7 +49,7 @@ vec4 unpack_layer(vec4 p) {
 // see-through amount alone: presented = B + T * scene, so B + T * made = presented + T * (made - scene). The HUD's own
 // colour is then the new frame's as it is (a title fading out, a text box opening: B as learned was the earlier frames',
 // and letters broke up while it went on), and only T is the fit's. T is kept no higher than its 3x3 neighbours' median +
-// 0.1: a lone pixel whose fit let much more of the scene through than the ones around it (a white cucco behind the
+// 0.1: a lone pixel whose fit let much more of the scene through than the ones around it (a white chicken behind the
 // conversation box showed through as white specks); thin strokes, whose T is lower, keep theirs
 float tof(ivec2 q, float own) {
     vec4 n = texelFetch(layer, clamp(q, ivec2(0), pc.size - 1), 0);
@@ -107,7 +107,7 @@ void main() {
     // (2026-12-14, FL5) Pure-black-to-pure-black guard (3x3 in both real frames): when a pixel and its immediate
     // neighbors are pure black in BOTH shown and shown_prev (end of an area fade-to-black, loading screen, Game Over
     // vignette), never let FX1, FL1, HB1, or an imperfect HUD layer leak bright 3D scene fragments onto solid black.
-    // Checking 3x3 preserves tiny moving sparks/Navi crossing dark backgrounds and never triggers during active fades.
+    // Checking 3x3 preserves tiny moving sparks/guide crossing dark backgrounds and never triggers during active fades.
     const vec3 sr0 = texelFetch(shown, x, 0).rgb;
     if (max(sr0.r, max(sr0.g, sr0.b)) <= 2.0 / 255.0) {
         float nb = 0.0;
@@ -123,8 +123,8 @@ void main() {
         }
     }
     // (2026-12-03, FX1, RX_VK_FG_FX=1) a pixel an additive effect lit in this frame or the one before (the HUD-less pictures'
-    // alpha 0: fx_mask.comp via fg_hudless.comp) is the new frame's own scene, as the HUD is the new frame's: a dead Poe's soul,
-    // Navi's glow, a flame shown whole at 30 instead of FSR 3.1's two half copies. Off: every alpha is 1 and nothing changes
+    // alpha 0: fx_mask.comp via fg_hudless.comp) is the new frame's own scene, as the HUD is the new frame's: a dead ghost's soul,
+    // the guide's glow, a flame shown whole at 30 instead of FSR 3.1's two half copies. Off: every alpha is 1 and nothing changes
     if (texelFetch(scene_cur, x, 0).a < 0.5 || texelFetch(scene_prev, x, 0).a < 0.5)
         imageStore(made, x, vec4(texelFetch(scene_cur, x, 0).rgb, 1.0));
     // (2026-12-03, FL2) pc.fl > 0 enables FL1; pc.fl >= 2 or < 0 (FSR 3.1 FI) disables the legacy unmoved 3x3 fade_clamp
@@ -140,14 +140,14 @@ void main() {
         const float Tc = fpf(0), Wc = fpf(1), sc_ = fpf(2), Tp0 = fpf(4), Wp0 = fpf(5), sp_ = fpf(6);
         const bool okc = sc_ >= 0.6 && Tc == Tc && Wc == Wc, okp = sp_ >= 0.6 && Tp0 == Tp0 && Wp0 == Wp0;
         // (2026-12-13, FL3) and only a fade under way: the two frames' models apart. A dimming that holds (the text box's
-        // spotlight in the Temple of Time: the scene darkened around Link and the pedestal, not evenly) has one T for both
+        // spotlight in the old temple: the scene darkened around the hero and the pedestal, not evenly) has one T for both
         // frames, a wrong one for a dim that is not even, and every made frame was re-dimmed by it where its pixels happened to
         // fit: the light shafts and walls flickered at 30 Hz for as long as the box was up (the 2026-12-13 video), and
         // RX_VK_FG_FADEFIT=0 stopped it. A dim that holds is the HUD layer's, per pixel, as before FL1; a fade that moves (a
         // cutscene skipped, an area's fade) changes T or W by far more than 0.004 a frame and keeps FL1. A frame before that
         // did not fit (a fade's first frame after a cut) is taken as moving, as before
-        // (FL3b, titlescreen4's videos: with 0.004 the box still flashed now and then, a frame or a few, when Navi or the box's
-        // arrow moved the fit: a spotlight's T wanders by more than that. OoT's fades move T 0.03-0.15 a frame (FS6's dumps:
+        // (FL3b, titlescreen4's videos: with 0.004 the box still flashed now and then, a frame or a few, when the guide or the box's
+        // arrow moved the fit: a spotlight's T wanders by more than that. The game's fades move T 0.03-0.15 a frame (FS6's dumps:
         // 0.13 -> 0.27), so 0.02 still takes any fade shorter than ~1.5 s; a slower one is the per-pixel layer's, which lags a
         // little. And the model must fit the picture: an even fade fits all but the HUD (over 75 % of the samples), a
         // spotlight's dim does not)
@@ -210,7 +210,7 @@ void main() {
     l = unpack_layer(l);
 #endif
     const vec3 s = texelFetch(shown, g, 0).rgb;
-    // (2026-11-30, FS6: the transitions and the ocarina's scenes stepping at 30. Fade dumps (manualdump 003/004/007, 19.log): the
+    // (2026-11-30, FS6: the transitions and the flute's scenes stepping at 30. Fade dumps (manualdump 003/004/007, 19.log): the
     // presented picture is the HUD-less scene darkened evenly (T 0.13 -> 0.27 a frame, every pixel's colour T * scene's to 1/255),
     // but the layer's fit marked every pixel unknown, so each made frame was the new frame as presented: the fade, and everything
     // moving under it, at 30. Where the layer is unknown and the presented pixel is the scene's darkened (or whitened) evenly in
@@ -222,7 +222,7 @@ void main() {
         // T and T before are taken over the neighbourhood (16 points on a 40 px ring and the pixel, those that fit), and a pixel
         // that does not fit itself, inside a fade, is the presented pixel brought to the made frame's brightness, not left at the
         // new frame's)
-        // (2026-11-30, FS6c: off. The night ocarina's cream "Practice/Reset audio input" buttons came out with white dotted strips
+        // (2026-11-30, FS6c: off. The night flute's cream "Practice/Reset audio input" buttons came out with white dotted strips
         // under them in the made frames: a new HUD piece fading in over a dark scene fits FS6's whitening (presented = T * scene +
         // 1 - T) at the pixel and on its ring, with the frame before (no button yet) as T 1, and the made scene came through. Only
         // at night: by day the cream over a bright scene does not fit. Real fades are now the confidence gate's (fg_gate.comp CG3:

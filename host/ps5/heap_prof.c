@@ -1,6 +1,6 @@
 /* (base PS5) The heap by caller: what holds the title heap, sampled.
 
-   klog_6 (Kokiri, the Deku Tree, Hyrule Field): the heap went from 0.9 GB at the start to 3.0 GB, and in the field it was the
+   klog_6 (the first forest, the tree dungeon, the open field): the heap went from 0.9 GB at the start to 3.0 GB, and in the field it was the
    only thing that grew (guest pages flat at 6.66 GB): about 0.6-2 MB stayed behind for each pipeline compiled in play, against
    ~160 KB for each one the start read from the cache, ~96% of it in blocks still in use. What holds them is the question this
    answers.
@@ -372,7 +372,10 @@ void hos_ps5_heap_trim_all(int now) {
         pthread_mutex_unlock(&big_mu);
     }
 }
+static int seg_lines;   /* (HP2M, below) */
 void hos_ps5_heap_big_start(void) {
+    const char *l = getenv("HOS_PS5_HEAP_LINES");
+    seg_lines = !(l && *l == '0');
     const char *e = getenv("HOS_PS5_BIG_HEAP");
     if (e && *e == '0') return;
     void *base = NULL;
@@ -385,6 +388,113 @@ void hos_ps5_heap_big_start(void) {
     __atomic_store_n(&big_base, (uintptr_t)base, __ATOMIC_RELEASE);
     __atomic_store_n(&big_on, 1, __ATOMIC_RELEASE);
     hos_ps5_klog_now("[ps5] large blocks' heap: on, 16 KB to 1 MB, apart from the small ones (BIGHEAP1, HOS_PS5_BIG_HEAP=0: off)");
+}
+
+/* ---- (2026-12-23, TURBO10 / HP2M) the platform heap's segments on 2 MB lines ----
+   The platform heap asks for its memory 2 MB and its multiples at a time and put each piece 64 KB past the end of the last, from direct memory on a line of 64 KB: the
+   processor's tables then hold it by its small pages. MP1 measured what that costs here: a look at a line nothing could guess takes 171 ns so and 146 on a line of
+   2 MB (of 512 MB; 155 and 141 of 64 MB). In play that is 600 to 720 MB of the renderer's and the driver's own data. Each piece starts on a 2 MB line now, in the
+   range and in memory both; nothing is larger than it was. The heap's own calls come here (ps5/tools/link.sh: --wrap); its range, its arenas and its blocks stay the
+   platform's. HOS_PS5_HEAP_LINES=0: placed as before (from where the switches are read on) */
+int ps5p_allocate_direct(size_t bytes, int64_t *phys);
+void *__real_ps5p_heap_map(size_t bytes);
+int __real_ps5p_heap_unmap(void *at, size_t bytes);
+void __real_ps5_heap_stats(struct ps5_heap_stats *stats);
+#define SEG_LINE ((uintptr_t)2 << 20)
+#define SEG_UNIT ((uintptr_t)64 << 10)
+#define SEGS 4096u
+static struct heap_seg { uintptr_t at; size_t size; int64_t phys; } heap_seg[SEGS];   /* (by address) */
+static unsigned seg_n, seg_whose;          /* (seg_whose: 0 not asked yet, 1 here, 2 the platform's: its range is not known) */
+static uintptr_t seg_lo, seg_hi;
+static size_t seg_mapped, seg_peak;
+static int seg_lines = 1;
+static pthread_mutex_t seg_mu = PTHREAD_MUTEX_INITIALIZER;
+void *__wrap_ps5p_heap_map(size_t bytes) {
+    void *const none = (void *)(intptr_t)-1;   /* (dlmalloc's MFAIL) */
+    pthread_mutex_lock(&seg_mu);
+    if (!seg_whose) {   /* (the first arena's first piece: the range is there and no arena is, so the platform's count takes no lock of theirs) */
+        struct ps5_heap_stats st;
+        memset(&st, 0, sizeof st);
+        __real_ps5_heap_stats(&st);
+        seg_lo = st.range_base, seg_hi = st.range_base + st.range_bytes;
+        seg_whose = st.range_bytes && !st.segments ? 1 : 2;
+    }
+    if (seg_whose != 1) {
+        pthread_mutex_unlock(&seg_mu);
+        return __real_ps5p_heap_map(bytes);
+    }
+    void *made = none;
+    bytes = (bytes + SEG_UNIT - 1) & ~(size_t)(SEG_UNIT - 1);
+    if (bytes && seg_n < SEGS) {
+        const uintptr_t line = seg_lines && bytes >= SEG_LINE ? SEG_LINE : SEG_UNIT;
+        uintptr_t at = (seg_lo + line - 1) & ~(line - 1);
+        unsigned i = 0;   /* (the first gap that holds it, a unit left free on each side) */
+        for (; i < seg_n; i++) {
+            if (heap_seg[i].at >= at + bytes + SEG_UNIT) break;
+            const uintptr_t after = heap_seg[i].at + heap_seg[i].size + SEG_UNIT;
+            if (after > at) at = (after + line - 1) & ~(line - 1);
+        }
+        int64_t phys = -1;
+        if (at + bytes <= seg_hi && at + bytes > at &&
+            ((line == SEG_LINE && sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), bytes, SEG_LINE, PS5_KERNEL_DIRECT_TYPE_CPU, &phys) == 0) ||
+             ps5p_allocate_direct(bytes, &phys) == 0)) {
+            void *to = (void *)at;
+            if (sceKernelMapDirectMemory(&to, bytes, PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE, PS5_KERNEL_MAP_FIXED, phys, SEG_UNIT) == 0 &&
+                to == (void *)at) {
+                memmove(&heap_seg[i + 1], &heap_seg[i], (seg_n - i) * sizeof *heap_seg);
+                heap_seg[i].at = at, heap_seg[i].size = bytes, heap_seg[i].phys = phys, seg_n++;
+                seg_mapped += bytes;
+                if (seg_mapped > seg_peak) seg_peak = seg_mapped;
+                made = to;
+            } else sceKernelReleaseDirectMemory(phys, bytes);
+        }
+    }
+    pthread_mutex_unlock(&seg_mu);
+    return made;
+}
+/* whole pieces only, one or some in a row that make up exactly these bytes, as the platform's: a part of one is kept (dlmalloc goes on with it) */
+int __wrap_ps5p_heap_unmap(void *from, size_t bytes) {
+    int r = -1;
+    pthread_mutex_lock(&seg_mu);
+    if (seg_whose != 1) {
+        pthread_mutex_unlock(&seg_mu);
+        return __real_ps5p_heap_unmap(from, bytes);
+    }
+    unsigned lo = 0, hi = seg_n;
+    while (lo < hi) {
+        const unsigned m = (lo + hi) / 2;
+        if (heap_seg[m].at < (uintptr_t)from) lo = m + 1;
+        else hi = m;
+    }
+    unsigned end = lo;
+    size_t have = 0;
+    while (end < seg_n && have < bytes && heap_seg[end].at == (uintptr_t)from + have) have += heap_seg[end++].size;
+    if (bytes && end > lo && have == bytes) {
+        for (unsigned i = lo; i < end; i++) {
+            void *at = (void *)heap_seg[i].at;
+            sceKernelMunmap(at, heap_seg[i].size);
+            sceKernelReserveVirtualRange(&at, heap_seg[i].size, PS5_KERNEL_MAP_FIXED, 0x4000);
+            sceKernelReleaseDirectMemory(heap_seg[i].phys, heap_seg[i].size);
+            seg_mapped -= heap_seg[i].size;
+        }
+        memmove(&heap_seg[lo], &heap_seg[end], (seg_n - end) * sizeof *heap_seg);
+        seg_n -= end - lo;
+        r = 0;
+    }
+    pthread_mutex_unlock(&seg_mu);
+    return r;
+}
+void __wrap_ps5_heap_stats(struct ps5_heap_stats *st) {
+    __real_ps5_heap_stats(st);
+    if (__atomic_load_n(&seg_whose, __ATOMIC_RELAXED) == 1) st->mapped_bytes = seg_mapped, st->peak_bytes = seg_peak, st->segments = seg_n;
+}
+/* (how many of its pieces lie on a line in both, for the memory's report) */
+unsigned hos_ps5_heap_on_lines(void) {
+    unsigned n = 0;
+    pthread_mutex_lock(&seg_mu);
+    for (unsigned i = 0; i < seg_n; i++) n += heap_seg[i].size >= SEG_LINE && !((heap_seg[i].at ^ (uintptr_t)heap_seg[i].phys) & (SEG_LINE - 1));
+    pthread_mutex_unlock(&seg_mu);
+    return n;
 }
 
 /* ---- the wraps every malloc, free, operator new and delete of the title reaches (PS5_Vulkan tools/radv-link.sh) ---- */

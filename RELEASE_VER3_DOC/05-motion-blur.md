@@ -8,8 +8,8 @@ artifacts. It still feels like 30, and it can't hide hitches (a late frame is st
 - runs on the upscaler's picture before the HUD (so text and icons stay sharp), before the sharpening pass;
 - each pixel is smeared along its own motion (the camera's and the actors': the same motion FSR uses), times the shutter
   (`RX_VK_MBLUR` percent of a frame: 15 light, 50 a film camera's), capped at `RX_VK_MBLUR_MAX` px (48);
-- `RX_VK_MBLUR_SAMPLES` taps (12) along the motion, dithered, weighted by depth like McGuire et al. 2012: a running Link
-  smears over the background, the background never smears into him, a still Link stays sharp while the world pans;
+- `RX_VK_MBLUR_SAMPLES` taps (12) along the motion, dithered, weighted by depth like McGuire et al. 2012: a running hero
+  smears over the background, the background never smears into him, a still hero stays sharp while the world pans;
 - a pixel moving under half a pixel is left exactly as it was; no blur on camera cuts or resets.
 
 **Safety:** off while frame generation makes frames (it would blur what FSR interpolates; `RX_VK_MBLUR_FG=1` forces it).

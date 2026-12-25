@@ -1025,7 +1025,7 @@ int FindLayout(uint mode) {
 
 // (Frizti/Fritchii f52631cf6, from CheezerWheezer's Lichii) The image's size: a block at the right or bottom edge of an
 // image whose size is not a multiple of the block size reaches past it. Storing those texels is undefined (robustImageAccess2
-// is off); on AMD they landed in other images' memory (black blocks and a crosshatch in OoT on an RX 6750 XT, at last a GPU
+// is off); on AMD they landed in other images' memory (black blocks and a crosshatch in the game on an RX 6750 XT, at last a GPU
 // fault), where NVIDIA dropped them.
 ivec3 image_extent;
 
@@ -1436,7 +1436,7 @@ void main() {
     pos.x <<= BYTES_PER_BLOCK_LOG2;
     uint swizzle = SwizzleOffset(pos.xy);
     if (native_tiling != 0u) {
-        // NS2 GOBs swap offset bits 5 and 6 (see block_linear_unswizzle_2d.comp).
+        // Console GOBs swap offset bits 5 and 6 (see block_linear_unswizzle_2d.comp).
         const uint difference = ((swizzle >> 5u) ^ (swizzle >> 6u)) & 1u;
         swizzle ^= (difference << 5u) | (difference << 6u);
     }

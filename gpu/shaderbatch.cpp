@@ -1,7 +1,7 @@
-// shaderbatch: the whole seed (HKSEED01 — nx2/shader_census.py writes it, nx2/bake_mimo.py reads it) through
+// shaderbatch: the whole seed (HKSEED01 — recomp/shader_census.py writes it, recomp/bake_mimo.py reads it) through
 // Eglantine's recompiler, offline and CPU-only: every stage it can lower goes to SPIR-V, and every program key is
 // computed exactly as gpu/vk/vk_shader.cpp computes it. No Vulkan device: nothing here calls vkCreateShaderModule
-// or vkCreate*Pipeline, so the pass runs where no GPU is (nx2/bake_mimo.py builds and runs this).
+// or vkCreate*Pipeline, so the pass runs where no GPU is (recomp/bake_mimo.py builds and runs this).
 //   shaderbatch <longshot_shaders.bin> <out_dir> [--limit N]
 // writes:
 //   <out_dir>/stages.tsv      one line per seed stage: its code_key, NVN stage, status, sizes, translation facts

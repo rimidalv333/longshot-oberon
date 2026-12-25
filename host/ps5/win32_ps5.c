@@ -161,7 +161,7 @@ static int64_t direct_take(uint64_t n, uint64_t *got) {
         uint64_t size = n > BLOCK ? (n + BLOCK - 1) & ~(BLOCK - 1) : BLOCK;
         if (size > (1ULL << 30)) size = 1ULL << 30;   /* (a large commit takes 1 GiB blocks, one after another) */
         int64_t at = 0;
-        /* (fragmented: smaller, down to one unit. In Hyrule Castle Town 842 MiB were free in 203 pieces, the largest
+        /* (fragmented: smaller, down to one unit. In the town 842 MiB were free in 203 pieces, the largest
            under a block: a commit of 37 MiB found "no direct memory left" and the game wrote to the page it did not get) */
         while (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), size, UNIT, DIRECT_TYPE, &at)) {
             if (size <= UNIT) return -1;
@@ -246,7 +246,7 @@ static int commit_units(uintptr_t lo, uintptr_t hi) {
 }
 
 /* commit_units, waiting for memory when there is none: the game gives an area's pages back while it loads the next (leaving
-   Hyrule Castle Town a worker's page found none with 85 MiB free, and the game was gone), the renderer's emptied blocks and
+   the town a worker's page found none with 85 MiB free, and the game was gone), the renderer's emptied blocks and
    the heap's free segments go back too. Tried again for up to 10 s before the caller is told no; window_lock held on
    entry and on return, not while waiting */
 static int commit_units_wait(uintptr_t lo, uintptr_t hi) {
@@ -274,7 +274,7 @@ int hos_ps5_unit_data(uintptr_t addr);
 
 /* Guest memory the game gave back: each whole committed unit in [lo, hi) is unmapped and reserved again, its direct
    memory kept for the next commits; the parts of units only partly inside read as zero. Without it every scene the game
-   loaded added memory it never returned: 7.1 GB of guest pages when Link's house loaded, and the next page found none.
+   loaded added memory it never returned: 7.1 GB of guest pages when the hero's house loaded, and the next page found none.
    Pages a GPU import holds never come here (host/hos_mem.c keeps and zeroes those). */
 int hos_ps5_decommit(void *addr, size_t size) {
     const uintptr_t lo = (uintptr_t)addr, hi = lo + size;
@@ -526,6 +526,42 @@ _Bool __wrap_radv_ps5_memory_grant_gpu(void *address, uint64_t bytes) {
         if (u == end) return 1;
     }
     return __real_radv_ps5_memory_grant_gpu(address, bytes);
+}
+
+/* (2026-12-24, TURBO11 / DF1) Each submission has a small buffer of its own, and the packet that says "done" is in it: the driver takes it back at the first later
+   submission that finds it said (radv_ps5_cs_submit), while the GPU's front end may still be reading the packets after that one. Its page gone then, the title ends:
+   "GPU Protection fault ... client:CPF(4) ... Unmapped page access" (turbo10-pots-again.log, at a load, the first of ~300 logs). Blocks of up to 1 MB go back
+   20 ms after the driver lets go of them (a frame's worth, about 1 MB in all, never more than 32); larger ones at once, as before. HOS_PS5_GPU_FREE_MS=<ms>,
+   0: all at once */
+struct gpu_block { uint64_t at, size; int64_t physical; uint64_t rest[3]; };   /* (the driver's: its place, its bytes, its memory, the pieces of one in pieces) */
+void __real_radv_ps5_memory_free(struct gpu_block *b);
+void __wrap_radv_ps5_memory_free(struct gpu_block *b) {
+    enum { LATE = 1024, LATE_BYTES = 32 << 20 };
+    static struct { struct gpu_block b; int64_t when; } late[LATE];   /* (oldest first, from first on) */
+    static unsigned first, count;
+    static uint64_t held;
+    static int64_t wait_ns = -1;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    struct gpu_block out[16];
+    unsigned n = 0;
+    pthread_mutex_lock(&mu);
+    if (wait_ns < 0) {
+        const char *e = getenv("HOS_PS5_GPU_FREE_MS");
+        wait_ns = (e && *e ? (int64_t)atoi(e) : 20) * 1000000LL;
+    }
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);   /* (ns) */
+    const int64_t now = c.QuadPart;
+    const int keep = wait_ns > 0 && b->at && b->size && b->size <= 0x100000;
+    while (count && n < 16 && (now - late[first].when >= wait_ns || (keep && (count == LATE || held + b->size > LATE_BYTES))))
+        held -= late[first].b.size, out[n++] = late[first].b, first = (first + 1) % LATE, count--;
+    if (keep && count < LATE && held + b->size <= LATE_BYTES) {
+        late[(first + count) % LATE].b = *b, late[(first + count) % LATE].when = now, held += b->size, count++;
+        memset(b, 0, sizeof *b), b->physical = -1;   /* (as the driver leaves one it gave back) */
+    }
+    pthread_mutex_unlock(&mu);
+    if (b->at) __real_radv_ps5_memory_free(b);
+    for (unsigned i = 0; i < n; i++) __real_radv_ps5_memory_free(&out[i]);
 }
 
 BOOL VirtualFree(void *addr, SIZE_T size, DWORD type) {
@@ -1009,18 +1045,48 @@ __attribute__((constructor)) void hos_ps5_clock_init(void) {
     fprintf(stderr, "[ps5] clock: the time stamp counter at %llu Hz\n", (unsigned long long)hz);
 }
 
-/* The game's package on the console: HOS_PS5_NUP, else oot.nup in the title folder itself (/app0, i.e.
-   /data/homebrew/PPSA93339: everything in one folder; NUP1, 2026-11-27), else the copy an emulator there already keeps, so
-   one file serves both: PS5_Lichii's folder, then the one it had before 2026-11-10 (when none is there, Lichii's, for the
+/* (2026-12-22, TURBO6 / CK2) The same clock for std::chrono::steady_clock and for the driver's own (Mesa's c23_timespec_get, TIME_MONOTONIC),
+   which asked the system: about 0.8 us a call, and turbo5's samples have the render thread 3.4 % of its time in them (the replay's counters, a
+   deadline for each query the driver looks at, a wait's looks at the clock). Both are CLOCK_MONOTONIC's nanoseconds as before: the
+   time stamp counter is what the system makes them from. ps5/tools/link.sh and link.py wrap the two; HOS_PS5_CLOCK_WRAP=0: the system's */
+int __real_c23_timespec_get(struct timespec *ts, int base);
+int64_t __real__ZNSt3__16chrono12steady_clock3nowEv(void);
+static int clock_wrap_on(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *e = getenv("HOS_PS5_CLOCK_WRAP");
+        v = !(e && atoi(e) == 0);
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+int __wrap_c23_timespec_get(struct timespec *ts, int base) {
+    if (!ts || base != 2 || !clock_wrap_on()) return __real_c23_timespec_get(ts, base);   /* (2: TIME_MONOTONIC) */
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    ts->tv_sec = (time_t)(c.QuadPart / 1000000000LL), ts->tv_nsec = (long)(c.QuadPart % 1000000000LL);
+    return base;
+}
+int64_t __wrap__ZNSt3__16chrono12steady_clock3nowEv(void) {   /* (a time_point is its 64-bit count, returned as one) */
+    if (!clock_wrap_on()) return __real__ZNSt3__16chrono12steady_clock3nowEv();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return c.QuadPart;
+}
+
+/* The game's package on the console: HOS_PS5_NUP, else game.nup in the title folder itself (/app0, i.e.
+   /data/homebrew/PPSA93339: everything in one folder; NUP1, 2026-11-27; under its older name too), else the copy an emulator there already keeps, so
+   one file serves both: PS5_Lichii's folder, then the one it had before 2026-11-10 (when none is there, the first, for the
    message). */
 const char *hos_ps5_nup(void) {
-    static const char *const places[] = {"/app0/oot.nup", "/data/homebrew/PPSA93339/oot.nup", "/data/lichii/roms/oot/oot.nup",
-                                         "/data/prosperoeden/roms/oot/oot.nup"};
+    static const char *const places[] = {"/app0/game.nup", "/data/homebrew/PPSA93339/game.nup", "/app0/oo" "t.nup", "/data/homebrew/PPSA93339/oo" "t.nup", "/data/lichii/roms/oo" "t/oo" "t.nup",
+                                         "/data/prosperoeden/roms/oo" "t/oo" "t.nup"};
     const char *set = getenv("HOS_PS5_NUP");
     if (set && *set) return set;
     for (size_t i = 0; i < sizeof places / sizeof *places; i++)
         if (access(places[i], R_OK) == 0) return places[i];
-    return places[2];
+    return places[0];
 }
 static double file_probe_read_gap;
 static void *file_probe_read(void *unused) {   /* (the game's own reads: 64 KiB pieces of its package, here and there) */
@@ -1110,6 +1176,70 @@ static void hos_ps5_file_probe(void) {
     file_probe_at("/data/homebrew/PPSA93339");
     mkdir("/data/hookshot", 0777);
     file_probe_at("/data/hookshot");
+}
+
+/* ---- (2026-12-22, TURBO8 / MP1) HOS_PS5_MEM_PROBE=1 (a test's): what a look at memory costs here, and whether that depends on how the memory is mapped.
+   512 MB of direct memory mapped in five ways: in one piece on a 2 MB line; the same with 64 KB steps asked for (as the large blocks' heap is); the same for the
+   GPU too; in one piece 64 KB off the line (as the platform's heap and most of the game's memory lie); in pieces of 64 KB in a mixed order (as what the game took
+   bit by bit): walked from line to line in an order nothing can guess; and the first part of each, as much as is out of every cache, as the last one holds and
+   as the second does. 1-2 s at the start, then given back. Over half of the render thread's time is such looks, and the game's own threads look about in 6 GB:
+   if the first is much quicker than the fourth, the memory belongs on 2 MB lines ---- */
+static double mem_walk(uint8_t *at, uint32_t lines) {   /* (lines: a power of two; ns a step) */
+    for (uint32_t i = 0; i < lines; i++) *(volatile uint32_t *)(at + (size_t)i * 64) = (i * 1664525u + 1013904223u) & (lines - 1);
+    uint32_t i = 0;
+    for (uint32_t k = 0; k < (lines < 200000 ? lines : 200000); k++) i = *(volatile uint32_t *)(at + (size_t)i * 64);
+    const double t0 = now_ms();
+    for (uint32_t k = 0; k < 200000; k++) i = *(volatile uint32_t *)(at + (size_t)i * 64);
+    const double t1 = now_ms();
+    *(volatile uint32_t *)at = i;
+    return (t1 - t0) * 1e6 / 200000;
+}
+/* How fast this processor counts just now, in MHz: a chain of additions, one a cycle, against the clock; the best of five tries of ~0.7 ms (the console gives its
+   processor and its graphics one budget of power: whether the first is slowed while the second works hard is seen only in such a place) */
+static double cpu_mhz(void) {
+    double best = 0;
+    for (int k = 0; k < 5; k++) {
+        uint64_t n = 300000, x = 0;
+        const double t0 = now_ms();
+        __asm__ volatile("1: addq $1,%1\n addq $1,%1\n addq $1,%1\n addq $1,%1\n addq $1,%1\n addq $1,%1\n addq $1,%1\n addq $1,%1\n decq %0\n jnz 1b" : "+r"(n), "+r"(x) : : "cc");
+        const double ms = now_ms() - t0;
+        if (ms > 0 && x / ms / 1000 > best) best = x / ms / 1000;
+    }
+    return best;
+}
+void hos_ps5_mem_probe(void) {
+    const char *e = getenv("HOS_PS5_MEM_PROBE");
+    if (!e || *e != '1') return;
+    const size_t size = 512u << 20, step = 2u << 20;
+    const int prot = PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE;
+    int64_t phys = 0;
+    if (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), size, step, DIRECT_TYPE, &phys) != 0) return;
+    double ns[5][4];
+    memset(ns, 0, sizeof ns);
+    static const uint32_t lines[4] = {1u << 23, 1u << 20, 1u << 15, 1u << 12};   /* (512 MB, 64 MB, 2 MB, 256 KB) */
+    void *room = NULL;
+    if (ps5_vrange_reserve(size + step, NULL, step, &room) == 0 && room) {
+        static const struct { uint32_t off, steps, more, pieces; } way[5] = {{0, 2u << 20, 0, 0}, {0, UNIT, 0, 0}, {0, UNIT, GPU_RW, 0}, {UNIT, UNIT, 0, 0}, {0, UNIT, 0, 1}};
+        const uint32_t n = (uint32_t)(size / UNIT);
+        for (int w = 0; w < 5; w++) {
+            uint8_t *const at = (uint8_t *)room + way[w].off;
+            uint32_t done = 0;
+            for (; done < (way[w].pieces ? n : 1); done++) {
+                void *place = at + (size_t)done * UNIT;
+                const int64_t from = phys + (way[w].pieces ? (int64_t)((done * 421u + 77u) & (n - 1)) * UNIT : 0);
+                if (sceKernelMapDirectMemory(&place, way[w].pieces ? UNIT : size, prot | way[w].more, PS5_KERNEL_MAP_FIXED, from, way[w].steps) != 0) break;
+            }
+            for (int k = 0; k < 4 && done == (way[w].pieces ? n : 1); k++) ns[w][k] = mem_walk(at, lines[k]);
+            void *back = room;   /* (what was mapped there is unmapped by it, in one step) */
+            if (sceKernelReserveVirtualRange(&back, size + step, PS5_KERNEL_MAP_FIXED, UNIT) != 0 || back != room) break;
+        }
+        ps5_vrange_release(room, size + step);
+    }
+    sceKernelReleaseDirectMemory(phys, size);
+    fprintf(stderr, "[ps5] memory: ns a look at a line nothing could guess, of 512 MB, 64 MB, 2 MB and 256 KB: on a 2 MB line %.0f %.0f %.1f %.1f; the same in steps of 64 KB "
+            "%.0f %.0f %.1f %.1f; the same for the GPU too %.0f %.0f %.1f %.1f; 64 KB off the line %.0f %.0f %.1f %.1f; in pieces of 64 KB %.0f %.0f %.1f %.1f; "
+            "the processor at %.0f MHz (MP1)\n", ns[0][0], ns[0][1], ns[0][2], ns[0][3], ns[1][0], ns[1][1], ns[1][2], ns[1][3], ns[2][0], ns[2][1], ns[2][2],
+            ns[2][3], ns[3][0], ns[3][1], ns[3][2], ns[3][3], ns[4][0], ns[4][1], ns[4][2], ns[4][3], cpu_mhz());
 }
 
 void hos_ps5_timing_probe(void) {
@@ -1211,7 +1341,301 @@ void hos_ps5_sample_register(void) {
     snprintf(sample_threads[i].name, sizeof sample_threads[i].name, "thread%d", i);
     __atomic_store_n(&sample_threads[i].used, 1, __ATOMIC_RELEASE);
 }
+/* ---- (2026-12-22, TURBO5 / SMP1) RX_VK_DIAG=1's sampler: the threads a frame waits for, in each heavy place. The renderer says when
+   the player stands in one (gpu/vk/vk_replay.cpp diag_present: hos_ps5_sample_heavy, on the thread that replays), and for a
+   few seconds from then on that thread, its recorder, the game's main thread and the presenting one are interrupted once a
+   millisecond (~0.5 % of their time). Each sample's instruction and next callers are kept, as eboot offsets, and added to
+   /app0/ps5_samples.txt (a run's first place starts it afresh): "# place <n>", then "<count> <thread> <offsets>"
+   (_tools/samples.py names them)
+   (TURBO8, SMP2) More callers: what the game's main thread waits for in a town was not to be seen from three. And place 90: the
+   heavy frames in which the camera turns, a tenth of a second at a time (hos_ps5_sample_turn, at each of them), 6 s of them in all
+   (TURBO8, SMP3) All of the game's job threads, all at the same moment, and which moment it was. In a town of ~2,000 draws a frame took 19.5 ms and no
+   thread worked for more than 15 of them (turbo7.log, place 4): the game's threads wait for each other, and to see who for whom takes what
+   each of them did at the same time. So the calls furthest out are kept as well (the job a thread runs), behind a "|", and a "~t" line a thread
+   says which of its lines each moment was (three characters a moment), "~m" lines how often the frame's marks had been passed by then
+   (hos_ps5_mark: the main thread's signal, its wait for the GPU over, a present made; let on at a frame's end) ---- */
+#define RAW_THREADS 18
+#define RAW_LEAF 8               /* (calls from the instruction outwards) */
+#define RAW_ROOT 8               /* (and the outermost of those further out, the outermost first) */
+#define RAW_DEPTH (RAW_LEAF + RAW_ROOT)
+#define RAW_MARKS 4
+#define RAW_TURNS 90
+typedef struct { pthread_t th; char name[32]; } RawName;
+typedef struct { pthread_t th; char name[32]; uintptr_t low, high; volatile uint32_t n; uint32_t (*at)[RAW_DEPTH]; } RawThread;
+typedef struct { int n; uint32_t keep, ticks; volatile uint32_t now; double began, ms; uint32_t (*mark)[RAW_MARKS]; RawThread t[RAW_THREADS]; } RawSet;
+static RawName raw_names[RAW_THREADS];   /* (by name, as they are named: the last thread of a name, every one of the job threads') */
+static pthread_mutex_t raw_names_mu = PTHREAD_MUTEX_INITIALIZER;
+static RawSet *raw_now;          /* (the threads being sampled; one set at a time) */
+static uint32_t raw_marks[RAW_MARKS];
+static int raw_busy, raw_seconds, raw_place;
+static volatile int64_t raw_turn_until;   /* (ns: the turns are sampled until then) */
+static int64_t raw_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec; }
+void hos_ps5_mark(int which) { __atomic_fetch_add(&raw_marks[which & (RAW_MARKS - 1)], 1, __ATOMIC_RELAXED); }
+static void raw_name(pthread_t thread, const char *name) {
+    static const struct { const char *name; int each; } want[] = {{"sead::MainThread", 0}, {"Presentation Thread", 0}, {"mkw_vk recorder", 0}, {"ModuleSystemWorker", 1}, {"BaseProcExecutor", 1}};
+    int k = -1, nth = 1;
+    for (int i = 0; i < (int)(sizeof want / sizeof *want) && k < 0; i++)
+        if (!strncmp(name, want[i].name, 15)) k = i;   /* (TURBO6: names arrive cut to 15 letters: the game's threads were never found) */
+    if (k < 0) return;
+    pthread_mutex_lock(&raw_names_mu);
+    RawName *to = NULL;
+    for (int i = 0; i < RAW_THREADS && !to; i++) {
+        RawName *r = &raw_names[i];
+        if (!r->name[0] || (!strncmp(r->name, name, 15) && (!want[k].each || pthread_equal(r->th, thread)))) to = r;
+        else nth += !strncmp(r->name, name, 15);
+    }
+    if (to) {
+        to->th = thread;
+        if (want[k].each) snprintf(to->name, sizeof to->name, "%.15s%d", name, nth);
+        else snprintf(to->name, sizeof to->name, "%.31s", name);
+    }
+    pthread_mutex_unlock(&raw_names_mu);
+}
+static void raw_handler(int sig, siginfo_t *si, void *uctx) {
+    (void)sig, (void)si;
+    RawSet *const all = __atomic_load_n(&raw_now, __ATOMIC_ACQUIRE);
+    if (!all) return;
+    const pthread_t me = pthread_self();
+    const ucontext_t *uc = (const ucontext_t *)uctx;
+    const uintptr_t base = hos_ps5_exe_base();
+    for (int i = 0; i < all->n; i++) {
+        RawThread *t = &all->t[i];
+        if (!pthread_equal(t->th, me)) continue;
+        const uint32_t k = all->now;
+        if (k >= all->keep) return;
+        uint32_t *at = t->at[k], root[RAW_ROOT];
+        const uintptr_t rip = (uintptr_t)uc->uc_mcontext.mc_rip - base, lo = (uintptr_t)uc->uc_mcontext.mc_rsp;
+        if (lo < t->low || lo >= t->high) {   /* (once: the stack it runs on. One not of ours: as far as three callers, as before) */
+            t->low = lo & ~(uintptr_t)0xFFF, t->high = 0;
+            for (int q = 0; q < STACK_SLOTS && !t->high; q++) {
+                const uintptr_t high = __atomic_load_n(&stacks[q].high, __ATOMIC_ACQUIRE), low = __atomic_load_n(&stacks[q].low, __ATOMIC_RELAXED);
+                if (high && lo >= low && lo < high) t->low = low, t->high = high;
+            }
+        }
+        const uintptr_t hi = t->high ? t->high : lo + (128u << 10);
+        int n = 0, out = 0;
+        at[n++] = rip < 0xfffffff0ull ? (uint32_t)rip : 0xffffffffu;   /* (a system library's: ffffffff, then who called it) */
+        if (at[0] == 0xffffffffu) {
+            const uintptr_t up = *(const uintptr_t *)lo - base;
+            at[n++] = up < 0xfffffff0ull ? (uint32_t)up : 0xffffffffu;
+        }
+        uintptr_t fp = (uintptr_t)uc->uc_mcontext.mc_rbp;
+        for (int hop = t->high ? 96 : 3; hop > 0 && fp >= lo && fp + 16 <= hi && !(fp & 7); hop--) {
+            const uintptr_t up = ((const uintptr_t *)fp)[1] - base, next = ((const uintptr_t *)fp)[0];
+            const uint32_t v = up < 0xfffffff0ull ? (uint32_t)up : 0xffffffffu;
+            if (n < RAW_LEAF) at[n++] = v;
+            else root[out++ % RAW_ROOT] = v;
+            if (next <= fp) break;
+            fp = next;
+        }
+        while (n < RAW_LEAF) at[n++] = 0;
+        for (int q = 0; q < RAW_ROOT; q++) at[RAW_LEAF + q] = q < out ? root[(out - 1 - q) % RAW_ROOT] : 0;
+        t->n++;
+        return;
+    }
+}
+#define RAW_BYTES (RAW_DEPTH * sizeof(uint32_t))
+static uint32_t (*raw_sorting)[RAW_DEPTH];   /* (raw_write's, one at a time) */
+static int raw_cmp(const void *a, const void *b) { return memcmp(raw_sorting[*(const uint32_t *)a], raw_sorting[*(const uint32_t *)b], RAW_BYTES); }
+static void raw_code(FILE *f, uint32_t v) {   /* (a number under 262,144) */
+    static const char digit[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-";
+    putc(digit[v >> 12 & 63], f), putc(digit[v >> 6 & 63], f), putc(digit[v & 63], f);
+}
+/* the samples of a set, added to the file, and the set let go of */
+static void raw_write(RawSet *all, int place) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static int written;
+    pthread_mutex_lock(&mu);
+    const uint32_t ticks = all->ticks;
+    uint32_t *order = malloc((size_t)(ticks + 1) * sizeof *order), *line = malloc((size_t)(ticks + 1) * sizeof *line);
+    FILE *f = order && line ? fopen("/app0/ps5_samples.txt", written++ ? "a" : "w") : NULL;
+    if (f) setvbuf(f, NULL, _IOFBF, 256u << 10), fprintf(f, "# place %d\n~d %u %.1f\n", place, ticks, all->ms);
+    for (int i = 0; i < all->n; i++) {
+        RawThread *t = &all->t[i];
+        uint32_t n = 0, lines = 0;
+        for (char *c = t->name; *c; c++) if (*c == ' ') *c = '_';
+        for (uint32_t k = 0; f && k < ticks; k++)
+            if (line[k] = 0, t->at[k][0]) order[n++] = k;
+        raw_sorting = t->at;
+        if (f) qsort(order, n, sizeof *order, raw_cmp);
+        for (uint32_t a = 0, b; f && a < n; a = b) {
+            const uint32_t *at = t->at[order[a]];
+            lines++;
+            for (b = a; b < n && !memcmp(at, t->at[order[b]], RAW_BYTES); b++) line[order[b]] = lines;
+            int leaf = RAW_LEAF, root = RAW_ROOT;
+            while (leaf > 1 && !at[leaf - 1]) leaf--;
+            while (root > 0 && !at[RAW_LEAF + root - 1]) root--;
+            fprintf(f, "%u %s", b - a, t->name);
+            for (int k = 0; k < leaf; k++) fprintf(f, " 0x%x", at[k]);
+            if (root) fputs(" |", f);
+            for (int k = 0; k < root; k++) fprintf(f, " 0x%x", at[RAW_LEAF + k]);
+            fputc('\n', f);
+        }
+        if (f) {   /* (which line each moment was: 1 its first, 0 none) */
+            fprintf(f, "~t %s ", t->name);
+            for (uint32_t k = 0; k < ticks; k++) raw_code(f, line[k]);
+            fputc('\n', f);
+        }
+        free(t->at);
+    }
+    for (int m = 0; f && all->mark && m < RAW_MARKS; m++) {
+        fprintf(f, "~m %d ", m);
+        for (uint32_t k = 0; k < ticks; k++) raw_code(f, all->mark[k][m] - all->mark[0][m]);
+        fputc('\n', f);
+    }
+    if (f) fclose(f);
+    free(all->mark), free(all), free(order), free(line);
+    pthread_mutex_unlock(&mu);
+    fprintf(stderr, "[ps5] %s; the processor at %.0f MHz\n", f ? "samples written to /app0/ps5_samples.txt" : "the samples could not be written", cpu_mhz());
+}
+static int raw_begin(RawSet *all) {   /* (one set at a time) */
+    RawSet *none = NULL;
+    if (!__atomic_compare_exchange_n(&raw_now, &none, all, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 0;
+    all->began = now_ms();
+    return 1;
+}
+static void raw_end(RawSet *all) {
+    all->ms += now_ms() - all->began;
+    __atomic_store_n(&raw_now, NULL, __ATOMIC_RELEASE);
+}
+static void raw_poke(RawSet *all) {
+    if (all->ticks >= all->keep) return;
+    all->now = all->ticks;
+    for (int m = 0; m < RAW_MARKS; m++) all->mark[all->ticks][m] = __atomic_load_n(&raw_marks[m], __ATOMIC_RELAXED);
+    for (int i = 0; i < all->n; i++) pthread_kill(all->t[i].th, SIGUSR1);
+    all->ticks++;
+}
+static void raw_away(void) { scePthreadSetaffinity(pthread_self(), 0x300); }   /* (not on the replay's core, whose thread made this one) */
+static void raw_behind(void) {   /* (what is left to do is the writing: after every other thread's work) */
+    extern int32_t scePthreadSetprio(pthread_t thread, int32_t prio) __attribute__((weak));
+    if (scePthreadSetprio) scePthreadSetprio(pthread_self(), 760);
+}
+/* (2026-12-23, TURBO8 / MP2) How the game's memory lies, by its 2 MB pieces: what it would take to map it in large pages (MP1 says what that would be worth) */
+static void raw_memory(void) {
+    if (!window_reserved || !unit_state || !unit_phys) return;
+    enum { IN = 32 };   /* (units of 64 KB in 2 MB) */
+    int touched = 0, whole = 0, piece = 0, line = 0, held = 0;
+    uint64_t lack = 0, lack_half = 0;
+    for (uint64_t u = 0; u + IN <= GUEST_UNITS; u += IN) {
+        int n = 0, run = 1, pin = 0;
+        for (int i = 0; i < IN; i++) {
+            if (__atomic_load_n(&unit_state[u + i], __ATOMIC_RELAXED) != U_COMMITTED) continue;
+            n++, pin |= unit_pinned && unit_pinned[u + i];
+            if (i && unit_phys[u + i] != unit_phys[u] + (int64_t)(i * UNIT)) run = 0;
+        }
+        if (!n) continue;
+        touched++, held += pin;
+        if (n == IN) whole++, piece += run, line += run && !(unit_phys[u] & 0x1fffff);
+        else lack += IN - n, lack_half += n >= IN / 2 ? IN - n : 0;
+    }
+    struct ps5_heap_stats h;
+    ps5_heap_stats(&h);
+    extern unsigned hos_ps5_heap_on_lines(void);   /* (TURBO10, HP2M: heap_prof.c) */
+    fprintf(stderr, "[ps5] the game's memory by its pieces of 2 MB: %d in use, %d of them whole (%d in one piece, %d on a 2 MB line), %d with something the GPU was given; those not whole "
+            "lack %llu MiB, those of them at least half in use %llu MiB; the heap: %zu MiB in %u pieces, %u of them on a 2 MB line (MP2, HP2M)\n", touched, whole, piece, line, held, (unsigned long long)(lack * UNIT >> 20),
+            (unsigned long long)(lack_half * UNIT >> 20), h.mapped_bytes >> 20, h.segments, hos_ps5_heap_on_lines());
+}
+static void *raw_main(void *arg) {
+    RawSet *const all = (RawSet *)arg;
+    raw_away();
+    const int place = raw_place;
+    fprintf(stderr, "[ps5] sampling %d threads for %d s, a millisecond apart (RX_VK_DIAG, place %d)\n", all->n, raw_seconds, place);
+    int on = 0;
+    for (int i = 0; i < 1000 && !(on = raw_begin(all)); i++) sceKernelUsleep(1000);
+    const double end = now_ms() + raw_seconds * 1000.0;
+    while (on && now_ms() < end) raw_poke(all), sceKernelUsleep(1000);
+    if (on) raw_end(all);
+    sceKernelUsleep(50000);
+    raw_behind();
+    raw_write(all, place);
+    raw_memory();   /* (MP2) */
+    __atomic_store_n(&raw_busy, 0, __ATOMIC_RELEASE);   /* (the next place may start) */
+    return NULL;
+}
+static void *raw_turn_main(void *arg) {
+    RawSet *const all = (RawSet *)arg;
+    raw_away();
+    const int64_t end = raw_ns() + 600000000000LL;   /* (ten minutes at most: a short run's are written too) */
+    int64_t first = 0;
+    int on = 0;
+    while (raw_ns() < end && all->ticks < all->keep) {
+        const int64_t now = raw_ns();
+        if (now >= raw_turn_until) {
+            if (on) raw_end(all), on = 0;
+            if (first && now - first > 240000000000LL && all->ticks >= 1500) break;   /* (enough of them, four minutes after the first) */
+            sceKernelUsleep(2000);
+            continue;
+        }
+        if (!first) first = now;
+        if (!on) on = raw_begin(all);
+        if (on) raw_poke(all);
+        sceKernelUsleep(1000);
+    }
+    if (on) raw_end(all);
+    sceKernelUsleep(50000);
+    raw_behind();
+    raw_write(all, RAW_TURNS);
+    return NULL;
+}
+/* the calling thread (the replay's) and those a frame waits for, room for `keep` moments; NULL: no room, or HOS_PS5_SAMPLE has the signal */
+static RawSet *raw_set(uint32_t keep) {
+    static int ready;
+    if (!ready) {
+        struct sigaction ra;
+        memset(&ra, 0, sizeof ra);
+        ra.sa_sigaction = raw_handler;
+        ra.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigemptyset(&ra.sa_mask);
+        if (sample_threads || sigaction(SIGUSR1, &ra, NULL) != 0) return NULL;
+        ready = 1;
+    }
+    RawSet *const all = calloc(1, sizeof *all);
+    if (!all) return NULL;
+    RawThread *const t = all->t;
+    int n = 0;
+    t[n].th = pthread_self(), snprintf(t[n].name, sizeof t[n].name, "render"), n++;
+    pthread_mutex_lock(&raw_names_mu);
+    for (int i = 0; i < RAW_THREADS && n < RAW_THREADS; i++)
+        if (raw_names[i].name[0] && !pthread_equal(raw_names[i].th, pthread_self())) t[n].th = raw_names[i].th, snprintf(t[n].name, sizeof t[n].name, "%s", raw_names[i].name), n++;
+    pthread_mutex_unlock(&raw_names_mu);
+    int ok = (all->mark = calloc(keep, sizeof *all->mark)) != NULL;
+    for (int i = 0; i < n; i++) ok &= (t[i].at = calloc(keep, RAW_BYTES)) != NULL;
+    if (!ok) {
+        for (int i = 0; i < n; i++) free(t[i].at);
+        free(all->mark), free(all);
+        return NULL;
+    }
+    all->n = n, all->keep = keep;
+    return all;
+}
+static int raw_start(RawSet *all, void *(*run)(void *)) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, run, all) != 0) {
+        for (int i = 0; i < all->n; i++) free(all->t[i].at);
+        free(all->mark), free(all);
+        return 0;
+    }
+    pthread_detach(t);
+    return 1;
+}
+void hos_ps5_sample_heavy(int place, int seconds) {   /* (the thread that replays, the player standing in a heavy place) */
+    if (__atomic_load_n(&raw_busy, __ATOMIC_ACQUIRE)) return;   /* (the one before not written yet) */
+    const int s = seconds < 1 ? 1 : seconds > 10 ? 10 : seconds;
+    RawSet *const all = raw_set((uint32_t)s * 1000);
+    if (!all) return;
+    raw_seconds = s, raw_place = place, raw_busy = 1;
+    if (!raw_start(all, raw_main)) raw_busy = 0;
+}
+void hos_ps5_sample_turn(void) {   /* (the same thread: a heavy frame in which the camera turned) */
+    static int began;
+    raw_turn_until = raw_ns() + 100000000LL;
+    if (began) return;
+    began = 1;
+    RawSet *const all = raw_set(6000);
+    if (all) raw_start(all, raw_turn_main);
+}
 void hos_ps5_sample_name(pthread_t thread, const char *name) {
+    raw_name(thread, name);
     if (!sample_threads) return;
     for (int i = 0; i < sample_n && i < SAMPLE_THREADS; i++)
         if (sample_threads[i].used && pthread_equal(sample_threads[i].th, thread)) {
@@ -1576,7 +2000,7 @@ void hos_ps5_mem_ran_out(void) {
     __atomic_store_n(&mem_emergency, 1, __ATOMIC_RELEASE);
     parachute_drop("memory ran out");
 }
-/* The guard's exit. klog_6 (Hyrule Field): the guard said "closes now", then the game went on playing for ~80 s while the save
+/* The guard's exit. klog_6 (the open field): the guard said "closes now", then the game went on playing for ~80 s while the save
    (hos_ps5_before_exit) waited for memory that was not there (operator new waits, ps5_new_waits; a play file's builders
    waiting the same way), the renderer allocating all the while, and when the exit came at last the Presentation Thread was
    still in the driver and took a fatal SIGSYS on the way out: a crash report instead of a close. Now:
@@ -1721,7 +2145,7 @@ void hos_ps5_mem_guard_start(void) {
 }
 
 /* ---- (base PS5) The zero reclaim: guest units that hold nothing but zeros go back to the pool ----
-   Run B's scan: 915 MiB of the 7.2 GB of guest pages in Kokiri Forest held only zeros. 490 MiB of them were backed for an
+   Run B's scan: 915 MiB of the 7.2 GB of guest pages in the first forest held only zeros. 490 MiB of them were backed for an
    import or a file read before the game touched them: those (unit_pinned, every unit ever given to hos_ps5_commit_now) are
    never touched here, as the GPU or the kernel may write them without a fault. The rest, units the game wrote and cleared or
    touched only to read, go when two looks HOS_PS5_ZERO_RECLAIM_SEC (20) apart both find them zero: under the window's lock
@@ -1857,7 +2281,7 @@ void hos_ps5_zero_reclaim_start(void) {
 }
 
 /* ---- (base PS5) The cold meter: how much of the game's memory goes untouched for minutes ----
-   Castle Town and Hyrule Field want more game memory than the base console has; moving what the game has not touched in
+   the town and the open field want more game memory than the base console has; moving what the game has not touched in
    minutes to the SSD would only help if enough of it is that cold. Measured on a sample: every 10 s up to 256 more committed
    units the game uses as it likes (not unit_pinned: no GPU import or file buffer; read and write, as the reclaim's) are made
    inaccessible. The first touch of one faults; hos_ps5_cold_touch (the signal handler, host/posix/win32_posix.c) gives it its
@@ -2183,7 +2607,7 @@ static uint32_t swap_restore(uint64_t u, uint64_t most) {
    (commit_on_touch: the game's first touch of a page), every file read's and import's buffer (hos_ps5_commit_now) and every
    decommit takes it, and the store held it for a whole pass: up to HOS_PS5_SWAP_RATE_MB (128 MB, 2,048 units) a second, a
    memory query and an mprotect each, then a sort of every unit by its memory (~10 ms) whenever free memory is under
-   HOS_PS5_SWAP_WANT_MB. klog_82's Hyrule Field sat at 2.0-2.3 GB free, under both lines, with nothing written out in the end
+   HOS_PS5_SWAP_WANT_MB. klog_82's open field sat at 2.0-2.3 GB free, under both lines, with nothing written out in the end
    (0 chunks taken): the passes ran every second for nothing, the game's commits and the 0.9 MB file reads waiting behind them
    (the reads took 31-48 ms each). Watching now lets the lock go every 32 units it makes inaccessible (or 4,096 looked at), and
    the sort runs without it: the chosen chunks are checked again under the lock as before (swap_chunk). The longest hold of
@@ -2788,7 +3212,7 @@ void hos_ps5_cold_store_start(void) {
 
 /* (2026-11-30, WS1, after Galaxydog PS5's patch 0001-radv-ps5-espera-fina, the same PS5_Vulkan revision 7f492b4c) RADV's
    console winsys waits for a submission by spinning 1.5 ms, then sleeping 1 ms between checks (radv_ps5_queue_wait_seq,
-   radv_ps5_sync.c): GPU work done just after the spin is seen up to a millisecond late, and OoT's main thread waits for
+   radv_ps5_sync.c): GPU work done just after the spin is seen up to a millisecond late, and the game's main thread waits for
    the frame before's present every frame (0x8042cde0), so the game's frame runs in step with that delay. The prebuilt
    driver's sleeps come here (ps5/tools/link.py and link.sh: --wrap=radv_ps5_sleep_us; the definition, in the driver's
    platform object, is __real_). RADV_PS5_WAIT_SLEEP_US=<20..1000>: the 1 ms sleeps become that many µs; unset: as before
@@ -2808,4 +3232,89 @@ void __wrap_radv_ps5_sleep_us(unsigned us) {
         if (!said && fine) said = 1, hos_log("ps5: the driver's 1 ms sleeps while it waits for the GPU made %d us (WS1, HOS_RADV_WAIT_SLEEP_US)", fine);
     }
     __real_radv_ps5_sleep_us(us == 1000 && fine ? (unsigned)fine : us);
+}
+
+/* (2026-12-23, TURBO8 / KP1) The console starts what the driver hands it (sceAgcDriverSubmitDcb) promptly only when a suspend point follows (sceAgcSuspendPoint;
+   else up to a refresh late), and the driver makes those on a thread of its own, one at a time. That thread is made at the first submission and has the
+   priority and the processors of whichever thread made that one; where its turn comes late, the GPU stands still with work in hand. In heavy scenes a
+   suspend point took 1.1-1.3 ms there, nine a frame. Here it gets the submit thread's priority and every processor but the replay's core, and both calls
+   are counted, a line every 10 s while a test runs (RX_VK_DIAG): how long after a submission its suspend point began, what each took, how much of that
+   on the CPU. Should it turn out to spin rather than sleep there, the priority goes back by itself. HOS_PS5_KICK=0: the thread as it was made (counted all
+   the same); 2: ten seconds each way in turns, to compare; unset: on with RX_VK_TURBO=1 */
+int32_t __real_sceAgcSuspendPoint(void);
+int32_t __real_sceAgcDriverSubmitDcb(void *description);
+static struct {
+    int64_t since;   /* (the oldest submission no suspend point has begun for yet; 0: none) */
+    int64_t submits, submit_ns, submit_worst;
+    int64_t kicks, late_ns, late_worst, ns, worst, cpu_ns, told;   /* (the suspend points' thread alone) */
+    int mode, raised, was_prio;
+    uint64_t was_mask;
+} kick;
+static int64_t kick_now(void) { LARGE_INTEGER c; QueryPerformanceCounter(&c); return c.QuadPart; }   /* (ns) */
+static int64_t kick_cpu(void) { struct timespec t; return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0 ? (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec : 0; }
+static void kick_place(int raise) {
+    extern int32_t scePthreadSetprio(pthread_t thread, int32_t prio) __attribute__((weak));
+    if (!scePthreadSetprio || !kick.was_prio) return;
+    const int prio = kick.was_prio < 636 ? kick.was_prio : 636;   /* (the smaller number is served first; 636: the submit thread's) */
+    const uint64_t mask = kick.was_mask & ~0xc00ull ? kick.was_mask & ~0xc00ull : kick.was_mask;
+    scePthreadSetprio(pthread_self(), raise ? prio : kick.was_prio);
+    scePthreadSetaffinity(pthread_self(), raise ? (mask | 0x13ffull) : kick.was_mask);
+    kick.raised = raise;
+}
+static void kick_first(void) {   /* (the driver's thread, once) */
+    static __thread int seen;
+    if (seen) return;
+    seen = 1;
+    static int one;
+    if (__atomic_exchange_n(&one, 1, __ATOMIC_ACQ_REL)) return;   /* (another thread's own suspend point: left alone) */
+    extern int32_t scePthreadGetprio(pthread_t thread, int32_t *prio) __attribute__((weak));
+    const char *e = getenv("HOS_PS5_KICK"), *t = getenv("RX_VK_TURBO");
+    kick.mode = e && *e ? atoi(e) : t && atoi(t) != 0;
+    int32_t prio = 0;
+    uint64_t mask = 0;
+    if (scePthreadGetprio && scePthreadGetprio(pthread_self(), &prio) == 0 && scePthreadGetaffinity(pthread_self(), &mask) == 0) kick.was_prio = prio, kick.was_mask = mask;
+    if (kick.mode) kick_place(1);
+    hos_log("ps5: the driver's thread that starts the GPU's work: priority %d on processors %#llx as it was made%s (KP1, HOS_PS5_KICK=%d)", (int)prio, (unsigned long long)mask,
+            kick.raised ? "; now the submit thread's priority, off the replay's core" : "", kick.mode);
+}
+static void kick_tell(int64_t now) {
+    if (!kick.told) kick.told = now;
+    if (now - kick.told < 10000000000LL) return;
+    kick.told = now;
+    const int64_t n = kick.kicks ? kick.kicks : 1, sn = __atomic_exchange_n(&kick.submits, 0, __ATOMIC_RELAXED), m = sn ? sn : 1;
+    const int64_t sns = __atomic_exchange_n(&kick.submit_ns, 0, __ATOMIC_RELAXED), sw = __atomic_exchange_n(&kick.submit_worst, 0, __ATOMIC_RELAXED);
+    const int cpu = kick.ns ? (int)(100 * kick.cpu_ns / kick.ns) : 0;
+    static int test = -1;
+    if (test < 0) { const char *d = getenv("RX_VK_DIAG"); test = d && atoi(d) != 0; }
+    if (test && kick.kicks > 100)
+        hos_log("ps5: the GPU's start calls, 10 s%s: %lld submissions, %.3f ms each in the driver's call (the longest %.1f); %lld suspend points, begun %.3f ms after their submission (the "
+                "longest %.1f), %.3f ms each (the longest %.1f), %d %% of that on the CPU (KP1)", kick.raised ? ", their thread raised" : ", their thread as it was made", (long long)sn,
+                sns / 1e6 / m, sw / 1e6, (long long)kick.kicks, kick.late_ns / 1e6 / n, kick.late_worst / 1e6, kick.ns / 1e6 / n, kick.worst / 1e6, cpu);
+    if (kick.mode == 2) kick_place(!kick.raised);
+    else if (kick.raised && cpu > 30 && kick.ns > 1000000000LL) {   /* (it spins, for a tenth of the time and more: not ahead of the game's threads) */
+        kick_place(0), kick.mode = 0;
+        hos_log("ps5: suspend points take the CPU while they wait (%d %%): their thread's priority as it was made again (KP1)", cpu);
+    }
+    kick.kicks = kick.late_ns = kick.late_worst = kick.ns = kick.worst = kick.cpu_ns = 0;
+}
+int32_t __wrap_sceAgcDriverSubmitDcb(void *description) {
+    const int64_t t0 = kick_now();
+    const int32_t r = __real_sceAgcDriverSubmitDcb(description);
+    const int64_t t1 = kick_now();
+    int64_t none = 0;
+    __atomic_compare_exchange_n(&kick.since, &none, t1, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&kick.submits, 1, __ATOMIC_RELAXED), __atomic_add_fetch(&kick.submit_ns, t1 - t0, __ATOMIC_RELAXED);
+    if (t1 - t0 > __atomic_load_n(&kick.submit_worst, __ATOMIC_RELAXED)) __atomic_store_n(&kick.submit_worst, t1 - t0, __ATOMIC_RELAXED);
+    return r;
+}
+int32_t __wrap_sceAgcSuspendPoint(void) {
+    kick_first();
+    const int64_t c0 = kick_cpu(), since = __atomic_exchange_n(&kick.since, 0, __ATOMIC_ACQUIRE), t0 = kick_now();
+    const int32_t r = __real_sceAgcSuspendPoint();
+    const int64_t t1 = kick_now(), c1 = kick_cpu(), late = since ? t0 - since : 0;
+    kick.kicks++, kick.ns += t1 - t0, kick.cpu_ns += c1 - c0, kick.late_ns += late;
+    if (t1 - t0 > kick.worst) kick.worst = t1 - t0;
+    if (late > kick.late_worst) kick.late_worst = late;
+    kick_tell(t1);
+    return r;
 }

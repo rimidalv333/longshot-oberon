@@ -5,7 +5,7 @@
 
 # ==== PROFILE (RISKY): docked TRUE 1440p, 30 fps, no frame generation ====
 # the game's docked profile with the 3D drawn at a native 2560x1440 (FSR 3.1 as anti-aliasing only), sent to the TV at 1440p.
-# RISKY: in testing this used ~500 MB more memory than handheld and hit memory emergencies in Castle Town: expect blurry
+# RISKY: in testing this used ~500 MB more memory than handheld and hit memory emergencies in the town: expect blurry
 # (low-resolution) textures and short hitches in busy places, more so in long sessions. If that happens, use the
 # FSR-upscaled 1440p profile instead. No frame generation here: it would add memory of its own.
 HOS_HANDHELD=0

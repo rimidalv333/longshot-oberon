@@ -4,7 +4,7 @@
 // it (ffx_frameinterpolation.h): each pixel is fetched from both frames along both motions, and the pair that agrees is the
 // one taken. The scene's motion is exact for what does not move by itself (walls, the ground, stairs, the sky: all the
 // camera does), where the image search can lock onto a wrong repeat of a repeating pattern (a staircase's steps, a fence,
-// tiles); the image search stays for what moves by itself (Link, people, Navi, effects), where the scene's motion is that
+// tiles); the image search stays for what moves by itself (the hero, people, the guide, effects), where the scene's motion is that
 // of what is behind them. So the scene's motion is taken whenever its two frames agree well enough (pc.trust), or no worse
 // than the search's by pc.bias; else the search's. What stands still is the plain blend before either is asked, as in
 // fg_synth2.comp: the HUD and anything static never move.
@@ -22,10 +22,10 @@ layout(binding = 6) uniform sampler2D lb2;
 layout(binding = 7) uniform sampler2D gdep;   // (FS5: the scene's depth at the render size, R32F reversed: larger is nearer)
 layout(push_constant) uniform P { float t; float cx; float cy; float sx; float sy; float trust; float bias; float show; float dilate; float actor; float sharp; float fadefit; float sf; float base; float dark; } pc;
 // (2026-12-01, RB8: the user's request after 12-01: the generator's base back to the lsfg8 build of 11-28, which did not ghost
-// Link or still objects, with the later fixes kept. pc.base 1 (RX_VK_FG_BASE, default 1): the lsfg8 rules for what a made pixel
+// the hero or still objects, with the later fixes kept. pc.base 1 (RX_VK_FG_BASE, default 1): the lsfg8 rules for what a made pixel
 // is made of (the sharp agreement test alone, partial agreement blended by its share, the nearer frame as it is where the pair
 // disagrees), with FC1 (transitions' fades), FS3 (sunny stairs), GH2's motion-moved test (low-contrast pans' double image), PI1
-// (ocarina buttons), FS4 (in-scene fades) and CG2's alpha for the gate kept; SM1, GH1, GH2's 0.4-0.8 agreement step, AC1 and
+// (flute buttons), FS4 (in-scene fades) and CG2's alpha for the gate kept; SM1, GH1, GH2's 0.4-0.8 agreement step, AC1 and
 // SF1/FB1 left out. pc.base 0: the 12-01 morning rules as they were)
 // (2026-12-01, SF1) fg_scatter.comp's fields at half the output's size: the nearest new-frame point's depth (float bits + 1, 0 none)
 // and motion at each place at t, and the nearest depth each place had in the frame before as the new frame shows it
@@ -41,7 +41,7 @@ vec2 FA = vec2(1.0, 0.0), FB = vec2(1.0, 0.0);
 vec2 KS = vec2(1.0, 1.0);
 vec3 nA(vec3 c) { return c * FA.x + FA.y; }
 vec3 nB(vec3 c) { return c * FB.x + FB.y; }
-// (2026-12-02, DK1, RX_VK_FG_DARK=<floor>, opt-in: the user: Link ghosts at night and before dark backgrounds, the darker the worse.
+// (2026-12-02, DK1, RX_VK_FG_DARK=<floor>, opt-in: the user: the hero ghosts at night and before dark backgrounds, the darker the worse.
 // Every test here is an absolute difference of the encoded 0..1 values: in the dark a moving figure differs from what it covers by
 // under 0.03 (counted as not moved: the plain blend of both frames, two see-through copies) and a pair along a wrong vector agrees
 // (two dark samples close in value: blended, a ghost). The differences are scaled up where the pair is dark: by 0.25 / its
@@ -116,7 +116,7 @@ void main() {
     // between the two frames, both motions' pairs disagreed, the nearer frame's pixel was taken (FS4 brought it only an eighth
     // toward the other's brightness), and the made frame was a patchwork at either frame's brightness, or the fade gate made it
     // the frame before: the fade at 30. fg_fade_fit.comp fits the new scene against the last along the scene's motion as one
-    // model, new = g * last + o (Link and effects fall out of its second round); here both frames' pictures are brought to the
+    // model, new = g * last + o (the hero and effects fall out of its second round); here both frames' pictures are brought to the
     // made frame's brightness on that model before anything is compared or blended: the frame before's by t of the way, the new
     // one's back by 1 - t. The pairs then agree as without a fade, and every made pixel, whichever frame it came from, is at the
     // fade's in-between. Taken only for a clear change (g off 1 by over 4-10 %, or o by over 1.3-3.3 %) that most of the
@@ -138,7 +138,7 @@ void main() {
     const vec3 still = mix(a0, b0, tb);
     const vec2 p = vec2(g) + 0.5;
     const vec2 size = vec2(d);
-    // (2026-11-30, GH2: the user's Kakariko pan, left-right-left: the pillar with the fruit basket and the flags came out twice in
+    // (2026-11-30, GH2: the user's village pan, left-right-left: the pillar with the fruit basket and the flags came out twice in
     // the made frames, a see-through copy where each frame had it. Where the two frames differ little at a pixel (wood over a
     // wall of much the same colour), "moved" stayed under 1 and the made pixel was partly the plain blend of the two frames:
     // two copies of everything the camera carried past. Where the scene's own motion here is over a pixel, the pixel has moved,
@@ -156,7 +156,7 @@ void main() {
     vec2 vg = gm(p, size);
     vg = gm(p + (1.0 - t) * vg, size);
     vg = gm(p + (1.0 - t) * vg, size);
-    // (2026-12-01, SF1: Link's legs and shield, a pillar's edge torn or ghosted in the made frames. The walk above lands on whichever
+    // (2026-12-01, SF1: the hero's legs and shield, a pillar's edge torn or ghosted in the made frames. The walk above lands on whichever
     // surface it meets first at a moving silhouette. fg_scatter.comp carried every new-frame point to its place at t and kept the
     // nearest: where one landed here, its motion is the made pixel's. Holes (nothing landed) keep the walk's. RX_VK_FG_SCATTER=0: off)
     const ivec2 shs = imageSize(sfz);
@@ -176,12 +176,12 @@ void main() {
         eg = min(eg, 1.25 * gapf(nA(soft(fa, ga, size)), nB(soft(fb, gb, size)), ga, gb, size));
     }
     es *= dk(as, bs), eg *= dk(ag, bg);   // (DK1)
-    // (2026-11-30, PI1: the ocarina's "Practice/Reset audio input" buttons and its prompts popping in over a still view came out
+    // (2026-11-30, PI1: the flute's "Practice/Reset audio input" buttons and its prompts popping in over a still view came out
     // torn in the made frames, outlines and dotted strips (the user's screenshot). Nothing there moves: the scene's motion is
     // nil, the pair at the pixel differs only because the button appeared, and the image search, finding no match, locked onto
     // an edge nearby and fetched strips of it. Where the scene stands still here and the search's pair does not agree either,
     // the scene's (nil) motion is taken: the nearer frame's pixel as it is, the button whole or not at all)
-    // (2026-11-30, AC1, RX_VK_FG_ACTOR=1, opt-in) Link, the Stalchildren and the other skinned characters carry their own motion in
+    // (2026-11-30, AC1, RX_VK_FG_ACTOR=1, opt-in) the hero, the skeletons and the other skinned characters carry their own motion in
     // the scene's (the temporal chain's actor draws: "the skinned draws' own in it"), but a limb that turns or a body whose shading
     // changes misses the pair's 0.08 test and took the image search's vector, or the nearer frame: those characters stepped
     // closer to 30 than the world around them. Where the scene's motion here differs from its surroundings' by over a pixel (a
@@ -203,13 +203,13 @@ void main() {
             occ = uintBitsToFloat(zab - 1u) > zs * 1.05 + 1e-7;
         }
     }
-    // (2026-12-01, FB1: lab10, the user's Link dump: Link see-through and torn in the made frames, a second, faint shield where it
+    // (2026-12-01, FB1: lab10, the user's hero dump: the hero see-through and torn in the made frames, a second, faint shield where it
     // had been. Where the field put a new-frame surface in front here at t and its pair disagrees (the frame before shows
     // something else there: what hid it, a limb before it turned, a shield before it swung), the pair's blend, or the frame
     // before's sample as the nearer one at t = 0.5, made the see-through copy. The new frame's sample along the field's motion is
-    // that surface as it is: taken alone. Offline, 4 Link dumps against the measuring mode's truth (pixels off by over 24/255,
-    // summed %): Link 112.4 -> 89.7, Navi 133.5 -> 109.8, the ground 4.04 -> 2.80, every moving pixel 7.73 -> 5.96; 15 older
-    // dumps 59.4 -> 47.0 but the Lens of Truth's eye opening (its iris drawn into the scene, no motion: the new frame's larger).
+    // that surface as it is: taken alone. Offline, 4 the hero dumps against the measuring mode's truth (pixels off by over 24/255,
+    // summed %): the hero 112.4 -> 89.7, the guide 133.5 -> 109.8, the ground 4.04 -> 2.80, every moving pixel 7.73 -> 5.96; 15 older
+    // dumps 59.4 -> 47.0 but the magic lens's eye opening (its iris drawn into the scene, no motion: the new frame's larger).
     // pc.sf 2: SF1's fields with FB1; 1: the fields alone (RX_VK_FG_FIELDB=0))
     const bool fbk = pc.sf > 1.5 && !rb && hit && eg > pc.trust;   // (RB8: FB1 left out)
     const bool game = eg <= pc.trust || eg <= es + pc.bias || (es > 0.10 && dot(vg, vg) < 0.25) || (actor && eg <= 0.30) || occ || fbk;
@@ -217,7 +217,7 @@ void main() {
     const vec3 a = fbk ? bg : game ? ag : as, b = game ? bg : bs;
     // (2026-11-30, FS3: sunny repeating stone. Taking the scene's own motion (static ground and walls: exact from depth and the two
     // cameras) the pair still differs by its sub-pixel sampling, and on bright, sharp, repeating steps that crossed the absolute
-    // 0.05-0.16: the pixel took the nearer frame, block by block (the user's Kakariko stairs in the day; at night the same misfit is
+    // 0.05-0.16: the pixel took the nearer frame, block by block (the user's village stairs in the day; at night the same misfit is
     // dim and agreed). With the scene's motion the misfit is measured against the pair's own brightness (as at 0.25 and darker)
     // and with a wider band, 0.10-0.25: offline on the stairs' dump (transition/019) the steps' disagreeing pixels 1.38 % -> 0.46 %,
     // the legs on the same motion unchanged. The search's vector keeps the absolute test)

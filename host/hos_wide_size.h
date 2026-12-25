@@ -48,7 +48,7 @@ static inline double hos_wide_clamp(double want) {
 /* The most pixels a widescreen picture takes: 5120 x 2160's (a 21:9 screen at the 4K output, native; 7680 x 1440, 48:9 at
    1440, has as many). The game's render targets come from a pool scaled with the picture's pixels (host/nn_applet.c
    hos_rt_pool_size): 915 MB for that, from the game's 305 MB for 2560 x 1440. It was 3840 x 2160's: a 32:9 screen at the 4K
-   output made a 7680 x 2160 picture whose pool at the output's size ran out as Kokiri Forest loaded (a null pointer, issue
+   output made a 7680 x 2160 picture whose pool at the output's size ran out as the first forest loaded (a null pointer, issue
    1031), and a pool for that whole picture, 1.4 GB, failed the game's own reservation at boot. HOS_WIDE_MAX_PX=<pixels>
    overrides it (3840 x 2160's, 8294400, as before). */
 static inline double hos_wide_max_px(void) {

@@ -208,6 +208,177 @@ static int heap_keep2(void) {
 }
 static __thread uint32_t *kept_pages[2];
 static __thread size_t kept_cap[2];
+/* ---- (2026-12-23, TURBO10 / MK2; after Longshot 4.3.0) the marks read where one was set ----
+   rt/a64.h has the marks and their summary: a byte for each group of 256 pages, set after a mark in it (or in the page after it). A look
+   (a collection, or a peek) goes over the groups' bytes, 4,800 for the GPU's 4.8 GB, and over the marks of the ~100 groups whose byte is set:
+   - the byte is taken first (an exchange: everything after it is read after it), then the marks of the ranges in the group's window, its 256 pages and the next. A mark whose byte
+     comes after that exchange sets it again, for the next look. A mark left in the window (outside the ranges, or set meanwhile) sets the byte back;
+   - a writer that found the byte already set wrote none, and its mark may still be in its core's store buffer while the exchange clears the byte it saw: nothing would
+     then lead to that mark. What such a buffer holds is out in a few microseconds (it empties in order, and at every switch of threads), and a write that a submit is to see
+     was followed by a hand-over between the threads that empties it before the submit. So every group cleared is looked at again by the looks after, its marks alone,
+     until one that comes 200 us after the clearing or later: a mark that came late is there for the first look that has to find it.
+   One look at a time (sum_lock). HOS_COLLECT_SUMMARY=0: every mark of the ranges, as before (the bytes are set all the same) */
+#ifdef A64_SUM_AT
+#define SUM_SETTLED_NS 200000
+#define SUM_GROUP (1u << A64_SUM_SHIFT)
+extern uint8_t a64_gpu_pages[];   /* (host/mark_bitmap.c) */
+typedef struct { uint32_t group; int64_t at; } SumAgain;
+static SRWLOCK sum_lock = SRWLOCK_INIT;
+static SumAgain *sum_again;
+static size_t sum_nagain, sum_cap;
+#define SUM_ROUND 512
+static int sum_on(void) {
+    static int v = -1;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) {
+        const char *e = getenv("HOS_COLLECT_SUMMARY");
+        int unread = -1;
+        on = !(e && (!*e || e[0] == '0' || e[0] == 'f' || e[0] == 'n' || (e[0] == 'o' && e[1] == 'f')));
+        if (__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            hos_log("mem: the write marks' summary: %s", on ? "the marks of 256 pages read where one of them was set (HOS_COLLECT_SUMMARY=0: every mark)" : "off, every mark read");
+    }
+    return on;
+}
+static int marks_any(uint64_t p, uint64_t p1) {   /* (a mark set in pages [p, p1)?) */
+#if HOS_MARKS_VECTOR
+    for (; p < p1; p += 64)
+        if (marks_from(p, p1)) return 1;
+#else
+    for (; p < p1; p++)
+        if (__atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED)) return 1;
+#endif
+    return 0;
+}
+static inline uint64_t marks_next(uint64_t p, uint64_t p1) {   /* (the first page marked in [p, p1), or p1) */
+#if HOS_MARKS_VECTOR
+    for (; p < p1; p += 64) {
+        const uint64_t set = marks_from(p, p1);
+        if (set) return p + (uint64_t)__builtin_ctzll(set);
+    }
+    return p1;
+#else
+    while (p < p1 && !__atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED)) p++;
+    return p;
+#endif
+}
+static inline uint64_t window_end(uint64_t g) {
+    const uint64_t e = ((g + 1) << A64_SUM_SHIFT) + 1;
+    return e < A64_DIRTY_PAGES ? e : A64_DIRTY_PAGES;
+}
+static uint64_t sum_next(uint64_t g, uint64_t g1) {   /* (the first group in [g, g1) whose byte is set, or g1) */
+    const uint8_t *s = &a64_dirty[A64_DIRTY_PAGES];
+#if HOS_MARKS_VECTOR
+    for (; g + 64 <= g1; g += 64) {
+        const uint64_t set = marks_set64(s + g);
+        if (set) return g + (uint64_t)__builtin_ctzll(set);
+    }
+#endif
+    while (g < g1 && !__atomic_load_n(&s[g], __ATOMIC_RELAXED)) g++;
+    return g;
+}
+static void sum_look_again(int64_t now) {   /* (sum_lock held; first in every look) */
+    size_t k = 0;
+    for (size_t i = 0; i < sum_nagain; i++) {
+        const uint64_t g = sum_again[i].group;
+        if (marks_any(g << A64_SUM_SHIFT, window_end(g))) __atomic_store_n(&a64_dirty[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+        if (now - sum_again[i].at < SUM_SETTLED_NS) sum_again[k++] = sum_again[i];
+    }
+    sum_nagain = k;
+}
+static int sum_take(uint64_t g, int64_t now) {   /* (sum_lock held) its byte cleared, and noted for the looks after. 0: no memory to note it, left set */
+    if (sum_nagain == sum_cap) {
+        const size_t c = sum_cap ? sum_cap * 2 : 1024;
+        SumAgain *n = (SumAgain *)realloc(sum_again, c * sizeof *n);
+        if (!n) return 0;
+        sum_again = n, sum_cap = c;
+    }
+    __atomic_exchange_n(&a64_dirty[A64_DIRTY_PAGES + g], 0, __ATOMIC_SEQ_CST);
+    sum_again[sum_nagain].group = (uint32_t)g, sum_again[sum_nagain++].at = now;
+    return 1;
+}
+static int range_after(const uint64_t (*ranges)[2], int n, int r, uint64_t a) {   /* (the first range from r on that ends after a, or n) */
+    if (r >= n || ranges[r][1] > a) return r;
+    int lo = r, step = 1;
+    while (lo + step < n && ranges[lo + step][1] <= a) lo += step, step <<= 1;
+    int hi = lo + step < n ? lo + step : n;
+    while (hi - lo > 1) {
+        const int m = lo + (hi - lo) / 2;
+        if (ranges[m][1] <= a) lo = m;
+        else hi = m;
+    }
+    return hi;
+}
+/* (the renderer gives its lists sorted and merged; one that is not takes the walk over every mark. Looked at when it is another list, and every 64th time: 37 KB) */
+static int ranges_in_order(const uint64_t (*ranges)[2], int n) {
+    static __thread struct { const void *at; int n, ok; uint32_t times; } was[4];
+    const unsigned k = (unsigned)((uintptr_t)ranges >> 6 ^ (uintptr_t)ranges >> 12) & 3;
+    if (was[k].at == (const void *)ranges && was[k].n == n && ++was[k].times & 63) return was[k].ok;
+    int bad = 0;
+    for (int r = 0; r < n; r++) bad |= (ranges[r][1] < ranges[r][0]) | (r && ranges[r][0] < ranges[r - 1][1]);
+    was[k].at = ranges, was[k].n = n, was[k].ok = !bad, was[k].times = 0;
+    return !bad;
+}
+/* The pages marked in the ranges (in order, none twice), taken (take: the marks cleared, the list grown as it needs) or looked at (at most *cap) */
+static int64_t collect_sum(const uint64_t (*ranges)[2], int nranges, uint32_t **list, size_t *cap, int take) {
+    if (nranges <= 0) return 0;
+    uint32_t *out = *list;
+    size_t n = 0, most = *cap;
+    const uint64_t size = hos_guest_size();
+    const uint64_t last = ranges[nranges - 1][1] < size ? ranges[nranges - 1][1] : size;
+    uint64_t end = (last + 4095) >> 12;
+    if (end > A64_DIRTY_PAGES) end = A64_DIRTY_PAGES;
+    const uint64_t first = ranges[0][0] >> 12;
+    if (first >= end) return 0;
+    const uint64_t g1 = ((end - 1) >> A64_SUM_SHIFT) + 1;
+    AcquireSRWLockExclusive(&sum_lock);
+    const int64_t now = hos_now_ns();
+    sum_look_again(now);
+    int r = 0;
+    for (uint64_t from = first ? (first - 1) >> A64_SUM_SHIFT : 0; from < g1;) {
+    /* (the groups first, 512 at a time, and their marks fetched all at once: each group's four lines lie in another core's cache or in memory) */
+    uint32_t set[SUM_ROUND];
+    int nset = 0;
+    for (uint64_t g = sum_next(from, g1); from = g + 1, g < g1; g = sum_next(g + 1, g1)) {
+        for (uint64_t m = 0; m < SUM_GROUP; m += 64) __builtin_prefetch(&a64_dirty[(g << A64_SUM_SHIFT) + m], 1, 3);
+        set[nset++] = (uint32_t)g;
+        if (nset == SUM_ROUND) break;
+    }
+    for (int i = 0; i < nset; i++) {
+        const uint64_t g = set[i], w0 = g << A64_SUM_SHIFT, w1 = window_end(g);
+        r = range_after(ranges, nranges, r, w0 << 12);
+        if (r == nranges) goto full;
+        if (ranges[r][0] >= w1 << 12) {   /* (none of these ranges: another look's. Or no GPU page in it at all: host code wrote there, and nobody asks) */
+            uint64_t any[4];
+            memcpy(any, &a64_gpu_pages[g << (A64_SUM_SHIFT - 3)], sizeof any);
+            if (!(any[0] | any[1] | any[2] | any[3])) __atomic_store_n(&a64_dirty[A64_DIRTY_PAGES + g], 0, __ATOMIC_RELAXED);
+            continue;
+        }
+        if (take && !sum_take(g, now)) take = -1;   /* (its byte stays: looked at again next time) */
+        for (int q = r; q < nranges && ranges[q][0] < w1 << 12; q++) {
+            const uint64_t lo = ranges[q][0] >> 12, hi = (ranges[q][1] + 4095) >> 12;
+            const uint64_t p1 = hi < w1 ? hi < end ? hi : end : w1 < end ? w1 : end;
+            for (uint64_t p = marks_next(lo > w0 ? lo : w0, p1); p < p1; p = marks_next(p + 1, p1)) {
+                if (take && !__atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE)) continue;
+                if (n && out[n - 1] == (uint32_t)p) continue;   /* (the page two windows share, or two ranges) */
+                if (n == most) {
+                    if (!take) goto full;
+                    uint32_t *more = (uint32_t *)realloc(out, (most *= 2) * sizeof *out);
+                    if (!more) hos_fatal(NULL, "mem: no memory for the list of the pages written");
+                    out = more;
+                }
+                out[n++] = (uint32_t)p;
+            }
+        }
+        if (take && marks_any(w0, w1)) __atomic_store_n(&a64_dirty[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+        if (take < 0) take = 1;
+    }
+    }
+full:   /* (or past the last range) */
+    ReleaseSRWLockExclusive(&sum_lock);
+    *list = out, *cap = most;
+    return (int64_t)n;
+}
+#endif
 static int64_t collect_in_slot(const uint64_t (*ranges)[2], int nranges, uint32_t **pages, int slot);
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) { return collect_in_slot(ranges, nranges, pages, 1); }
 static int64_t collect_in_slot(const uint64_t (*ranges)[2], int nranges, uint32_t **pages, int slot) {
@@ -235,6 +406,14 @@ static int64_t collect_in_slot(const uint64_t (*ranges)[2], int nranges, uint32_
     uint32_t *out = keep && kept_pages[slot] ? kept_pages[slot] : NULL;
     if (out) cap = kept_cap[slot];
     else out = malloc(cap * sizeof *out);
+#ifdef A64_SUM_AT
+    if (sum_on() && ranges_in_order(ranges, nranges)) {   /* (TURBO10 / MK2) */
+        uint32_t *const was = out;
+        n = (size_t)collect_sum(ranges, nranges, &out, &cap, 1);
+        if (keep && out != was && kept_pages[slot] == was) kept_pages[slot] = out;   /* (grown: the old block is gone) */
+        nranges = 0;
+    }
+#endif
     for (int r = 0; r < nranges; r++) {
         const uint64_t lo = ranges[r][0], hi = ranges[r][1] < hos_guest_size() ? ranges[r][1] : hos_guest_size();
         uint64_t p1 = (hi + 4095) >> 12;
@@ -311,6 +490,37 @@ static int64_t host_collect(uint32_t **pages) {
     if (!ranges) ranges = malloc(sizeof *ranges * 4096);
     return collect_in_slot(ranges, hos_gpu_guest_ranges(ranges, 4096), pages, 0);
 }
+/* (2026-12-22, TURBO6 / D2) the pages marked in the ranges, cap at most, and the marks left as they are for the next collection: what
+   the game wrote since its signal, looked at by the thread that then waits for the GPU (gpu/vk/vk_memory.cpp memory_co_peek) */
+int64_t hos_peek_written_in(const uint64_t (*ranges)[2], int nranges, uint32_t *pages, int64_t cap) {
+    int64_t n = 0;
+#ifdef A64_SUM_AT
+    if (sum_on() && ranges_in_order(ranges, nranges)) {   /* (TURBO10 / MK2) */
+        uint32_t *list = pages;
+        size_t most = (size_t)(cap > 0 ? cap : 0);
+        return collect_sum(ranges, nranges, &list, &most, 0);
+    }
+#endif
+    for (int r = 0; r < nranges && n < cap; r++) {
+        const uint64_t lo = ranges[r][0], hi = ranges[r][1] < hos_guest_size() ? ranges[r][1] : hos_guest_size();
+        uint64_t p1 = (hi + 4095) >> 12;
+        if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
+        for (uint64_t p = lo >> 12; p < p1 && n < cap;) {
+#if HOS_MARKS_VECTOR
+            if (p + 256 <= p1 && __builtin_expect(marks_vclear_256(&a64_dirty[p]), 1)) {
+                p += 256;
+                continue;
+            }
+            for (uint64_t set = marks_from(p, p1); set && n < cap; set &= set - 1) pages[n++] = (uint32_t)(p + (uint64_t)__builtin_ctzll(set));
+            p += 64;
+#else
+            if (__atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED)) pages[n++] = (uint32_t)p;
+            p++;
+#endif
+        }
+    }
+    return n;
+}
 /* (only within the given guest ranges: the submit-time capture of the mirrored pools, a small part of the 20 ms the
    whole collection takes) */
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { return collect_in(ranges, n, pages); }
@@ -319,6 +529,10 @@ static int64_t host_collect(uint32_t **pages) {
     int64_t n = -1;
     *pages = rx_collect_written(&n);
     return n;
+}
+int64_t hos_peek_written_in(const uint64_t (*ranges)[2], int n, uint32_t *pages, int64_t cap) {
+    (void)ranges, (void)n, (void)pages, (void)cap;
+    return 0;
 }
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
 #endif
@@ -469,7 +683,7 @@ static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
    first): those calls are kept here and given to the renderer rx_start chose, in order. Without that the Vulkan back
    end never knew the first ~0x60 texture slots, and lit geometry sampled them as its black dummy.
    The texels the game writes then (WriteTexels) are kept too, with a copy of their data: without a renderer they went
-   nowhere (no WebGPU renderer to take them), and a texture filled so at boot kept zeros in its storage. OoT's
+   nowhere (no WebGPU renderer to take them), and a texture filled so at boot kept zeros in its storage. The game's
    4x4 white placeholder is one: bound in place of the ground fog's depth, it read 0 and hid the ground fog at some camera
    angles. That happened when the window's thread started the renderer after the game had begun (windowed, not headless). */
 typedef struct {
@@ -624,7 +838,7 @@ void rx_nvn_present(const nvn_tex *t, const int crop[4]) {
     InterlockedIncrement(&presents);
     vk ? vk->nvn_present(t, crop) : wgr_nvn_present(t, crop);
 }
-/* (longshot, nx2/oot_jitter.py) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip
+/* (longshot, recomp/game_jitter.py) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip
    space (what P[0][2] and P[1][2] get), into out, for the projection matrix at guest address projection (row major, as the
    game fills its views' uniform buffers from it); 0 when there is none: DLSS and FSR off (or a renderer without them: rx_option
    HOS_OPT_DLSS_JITTER_W and _H, the scene's size in pixels, are 0), or a projection that is not one of the picture's
@@ -747,13 +961,22 @@ void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, cons
 }
 void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
     /* (longshot) nothing there it can wait for (the back end's lock-free look: nothing ever written back, no texture the GPU
-       wrote): done with the core kept, as on the console, where the call is a cache operation. OoT makes it per shape per
+       wrote): done with the core kept, as on the console, where the call is a cache operation. The game makes it per shape per
        view in its model work, each a release of the core and a wait for one again */
     if (vk && vk->nvn_invalidate_quick && vk->nvn_invalidate_quick(gpu, size)) return;
     /* The callback can wait for replay or GPU write-back: let another guest thread use this core meanwhile. */
     const int away = hos_vcore_away();
     vk ? vk->nvn_invalidate(gpu, size) : wgr_nvn_invalidate(gpu, size);
     if (away) hos_vcore_back();
+}
+/* (2026-12-22, TURBO6) gpu/vk/vk_api.h CO_HOOK_*: the game's frame in the console's order, for host/game_turbo6.c; -1: no renderer yet */
+int64_t rx_co_hook(int what, uint64_t a, uint64_t b) {
+    if (!vk || !vk->co_hook) return -1;
+    if (what != CO_HOOK_PAY && what != CO_HOOK_WHOLE) return vk->co_hook(what, a, b);   /* (these two may wait for the GPU) */
+    const int away = hos_vcore_away();
+    const int64_t r = vk->co_hook(what, a, b);
+    if (away) hos_vcore_back();
+    return r;
 }
 int rx_guest_imported(uint64_t lo, uint64_t hi) {
     /* (mkw-recomp 16bc3bc: it takes the back end's pool lock, which the replay holds at times: no virtual core held) */

@@ -8,7 +8,7 @@ marked `(hookshot)`, and Longshot's, marked `(longshot)` (listed below). Only th
 
 It is vendored, not referenced in place, so that building `a64emit.dll` and `lld-link.exe` (both written next to
 their sources) never writes into the TOTKPort checkout, and so that this project is pinned to one version.
-Most of the project's changes live outside this folder (`nx2/`): they wrap these modules instead of editing them.
+Most of the project's changes live outside this folder (`recomp/`): they wrap these modules instead of editing them.
 
 Changes made here after the copy (against Hookshot's first import of it, commit `04407384`):
 

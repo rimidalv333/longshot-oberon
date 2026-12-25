@@ -69,6 +69,10 @@ else
 fi
 radv_link_flags+=(--wrap=radv_ps5_sleep_us)   # (WS1: host/ps5/win32_ps5.c, RADV_PS5_WAIT_SLEEP_US)
 radv_link_flags+=(--wrap=radv_ps5_memory_grant_gpu)   # (GRANT1: host/ps5/win32_ps5.c)
+radv_link_flags+=(--wrap=c23_timespec_get --wrap=_ZNSt3__16chrono12steady_clock3nowEv)   # (CK2: host/ps5/win32_ps5.c)
+radv_link_flags+=(--wrap=sceAgcDriverSubmitDcb --wrap=sceAgcSuspendPoint)   # (KP1: host/ps5/win32_ps5.c)
+radv_link_flags+=(--wrap=ps5p_heap_map --wrap=ps5p_heap_unmap --wrap=ps5_heap_stats)   # (HP2M: host/ps5/heap_prof.c)
+radv_link_flags+=(--wrap=radv_ps5_memory_free)   # (DF1: host/ps5/win32_ps5.c)
 # (base PS5) native thread-local storage (ps5/build.py PS5_NATIVE_TLS, on unless 0): the layout with a PT_TLS header and
 # .tdata inside the data segment's stored bytes (ps5/tools/ps5-pie-tls.ld says why); PS5_Vulkan's own layout otherwise
 case ${PS5_NATIVE_TLS:-1} in

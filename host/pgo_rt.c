@@ -1,4 +1,4 @@
-/* (longshot) Profile-guided builds (RX_PGO=gen, nx2/build.py): what clang's -fprofile-instr-generate needs, in place of compiler-rt's
+/* (longshot) Profile-guided builds (RX_PGO=gen, recomp/build.py): what clang's -fprofile-instr-generate needs, in place of compiler-rt's
    profile library, which this toolchain lacks. The counters sit in sections .lprfc/.lprfd/.lprfn; this writes them in LLVM's raw
    format for llvm-profdata.
    HOS_PGO=<path>: every 500 ms, if <path>.reset exists the counters are cleared, and if <path>.dump exists they are written to <path>;
@@ -109,8 +109,44 @@ static void pgo_write(const char *path) {
     fclose(f);
 }
 
+/* (2026-12-23, TURBO10) HOS_PGO_PLAY=1: nothing to do by hand. The counts start anew once the game's world has been drawn for a while (120 frames of 800 draws and
+   more), and the file is written after every 45 seconds that had play in them, beside the last one and then into its place: play, close the game whenever you like, and
+   copy the file. The renderer tells the draws of each frame it shows (gpu/vk/vk_replay.cpp frame_times_present) */
+static volatile LONG pgo_frames;
+void hos_pgo_draws(int draws) {
+    if (draws >= 800) InterlockedIncrement(&pgo_frames);
+}
+#ifdef __PROSPERO__
+void hos_ps5_klog_now(const char *fmt, ...);
+#define PGO_SAY hos_ps5_klog_now
+#else
+#define PGO_SAY(...) ((void)fprintf(stderr, __VA_ARGS__), (void)fputc('\n', stderr))
+#endif
+static void pgo_play_step(const char *path) {
+    static int counting, times;
+    static LONG frames;
+    static ULONGLONG since;
+    const LONG n = pgo_frames;
+    const ULONGLONG now = GetTickCount64();
+    if (!counting) {
+        if (n < 120) return;
+        memset(PGO_CNT_BEGIN, 0, (size_t)(PGO_CNT_END - PGO_CNT_BEGIN));
+        counting = 1, frames = n, since = now;
+        PGO_SAY("[ps5] profile: counting from here on; written to %s every 45 s of play (HOS_PGO_PLAY)", path);
+        return;
+    }
+    if (now - since < 45000 || n - frames < 200) return;
+    char fresh[MAX_PATH];
+    snprintf(fresh, sizeof fresh, "%s.new", path);
+    pgo_write(fresh);
+    if (rename(fresh, path) != 0) remove(path), rename(fresh, path);
+    since = GetTickCount64(), frames = n, times++;
+    PGO_SAY("[ps5] profile: written, %d so far (%ld frames of play, %llu ms to write): play on, or close the game and copy %s", times, (long)n, (unsigned long long)(since - now), path);
+}
 static DWORD WINAPI pgo_thread(void *arg) {
     const char *path = arg;
+    const char *const e = getenv("HOS_PGO_PLAY");
+    const int play = e && atoi(e) != 0;
     char dump[MAX_PATH], reset[MAX_PATH];
     snprintf(dump, sizeof dump, "%s.dump", path);
     snprintf(reset, sizeof reset, "%s.reset", path);
@@ -124,11 +160,12 @@ static DWORD WINAPI pgo_thread(void *arg) {
             pgo_write(path);
             DeleteFileA(dump);
         }
+        if (play) pgo_play_step(path);
     }
     return 0;
 }
 
-/* (the renderer's copy reads a variable of its own, nx2/build.py: -DPGO_ENV="RX_VK_PGO_FILE") */
+/* (the renderer's copy reads a variable of its own, recomp/build.py: -DPGO_ENV="RX_VK_PGO_FILE") */
 #ifndef PGO_ENV
 #define PGO_ENV "HOS_PGO"
 #endif

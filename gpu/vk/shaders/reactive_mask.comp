@@ -48,7 +48,7 @@ void main() {
                 for (int x = -2; x <= 2; x += 2)
                     if (x != 0 || y != 0) floor_ = min(floor_, diff_at(g + ivec2(x, y)));
             // (2026-12-16, REACTIVE7, flag 8) and only over a scene left as it was: between a streak and the next there is nothing.
-            // Lake Hylia's water changes every pixel, its ripples each by more than the threshold, and 30 times that was the most
+            // The lake's water changes every pixel, its ripples each by more than the threshold, and 30 times that was the most
             // everywhere: no history for the whole lake, its surface flat and blurred while the mask was on
             const float bare = (pc.flags & 8) != 0 ? 1.0 - smoothstep(0.03, 0.10, floor_) : 1.0;
             m = max(m, max(0.0, raw - floor_ - pc.threshold) * boost * bare);

@@ -1,4 +1,4 @@
-// (longshot #1603, 09a20cd6) CPU upload of complete 64-byte by 8-row NS2 GOBs.
+// (longshot #1603, 09a20cd6) CPU upload of complete 64-byte by 8-row console GOBs.
 #pragma once
 #include <cstddef>
 #include <cstdint>

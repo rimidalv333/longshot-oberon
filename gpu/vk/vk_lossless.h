@@ -6,7 +6,7 @@
 //
 // It is only the maker that changes. vk_framegen.cpp's fsr3fi_frame keeps all it does around one: the menus held, the cuts
 // told by the camera's matrix, the pictures without their HUD as the two inputs, the fades' fit, the HUD's tracking and its
-// composite. Link, Navi, shadows and effects are Lossless Scaling's as it makes them; while the camera turns fast, the still
+// composite. The hero, the guide, shadows and effects are Lossless Scaling's as it makes them; while the camera turns fast, the still
 // world behind them, which it bends then, is held to the game's own camera (fg_guide.comp).
 // In the few frames of a 180 degree turn, too fast for any picture to be followed, the game's motion alone makes it (fg_swing.comp).
 //

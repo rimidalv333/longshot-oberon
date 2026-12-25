@@ -4,7 +4,7 @@
 // GPU is past it: each import is a userptr buffer object to amdgpu, checked page by page at every submission (issues
 // 312, 413). On Windows NVIDIA it is too: kept, 6.8 GB of retired imports on an RTX 3070 (8 GB) lost the device (issue
 // 1057). On Windows AMD and Intel it was kept for the session, as the device was lost right after a give-back there (an
-// Arc B390 entering Kokiri, issue 17; the Ally X, 309; an RX 6600, 571), so those two leaked every retired pool, multi-GB
+// Arc B390 entering the first forest, issue 17; the Ally X, 309; an RX 6600, 571), so those two leaked every retired pool, multi-GB
 // in a long session. There, and only there, it now goes back after a wait: retired for wait_ms, or for floor_ms while the
 // system heap is past its high watermark. RX_VK_KEEP_RETIRED chooses for every OS and vendor, as before.
 #pragma once

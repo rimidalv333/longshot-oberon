@@ -147,11 +147,11 @@ constexpr uint32_t kHalfPosition = 1, kByteJoints = 2;
 constexpr uint32_t kSingle = 8;
 /// Push::formats: set n has two influences (an RG8 weight pair and an RG8UI joint pair, any byte offset)
 constexpr uint32_t kPair = 32;
-/// Push::formats: set n has no weights, its one joint weighs 1 (rigid models bound to one bone: Navi's body,
+/// Push::formats: set n has no weights, its one joint weighs 1 (rigid models bound to one bone: the guide's body,
 /// props, held items; with kSingle)
 constexpr uint32_t kNoWeight = 128;
 /// (2026-12-02, ACT4) Push::formats: set n has three influences packed in an RGBA8 weight / RGBA8UI joint attribute
-/// whose unused 4th weight byte is padded with 0xFF (3-bone and 7-bone OoT meshes: e.g. 6cdcf3cf, 2d8d4df6, 105740e6,
+/// whose unused 4th weight byte is padded with 0xFF (3-bone and 7-bone the game meshes: e.g. 6cdcf3cf, 2d8d4df6, 105740e6,
 /// 5be95e36, 11ececb5, 2efa53ab, a6d37b70). Without dropping .w, weight sum = 2.00 and vertices launch off-screen.
 constexpr uint32_t kTriple = 512;
 /// (2026-12-02, ACT4) Push::formats: normalize skinned position by total weight sum (fallback if weights sum > 1.25

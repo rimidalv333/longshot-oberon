@@ -1,11 +1,11 @@
-// (longshot, issue 1295; Longshot PR #1367, ported 2026-11-26 for the base PS5) OoT's static shadow map of an area made smaller.
+// (longshot, issue 1295; Longshot PR #1367, ported 2026-11-26 for the base PS5) the game's static shadow map of an area made smaller.
 // Which size: vk_texture.cpp shadow_map_pct (RX_VK_SHADOW_MAP_SIZE).
 //
 // The game makes one 12288 x 12288 D16 depth image (NVN 0x32) when an area loads, draws it there (its draws' viewport and
 // scissor the whole image) and samples it as a depth comparison through normalized coordinates: 288 MB of VRAM, on every
 // GPU. Made at a share of its side (75 %: 9216, 162 MB; 50 %: 6144, 72 MB) with the draws' viewport, scissor and clears
 // scaled by the same share, the same coordinates land on the same place in it. Its shadows' edges are coarser by as much.
-// The sun's cascades (1600 to 3072, host/oot_shadow.c) and the characters' own maps (NVN 0x34, 768 and less) are not this
+// The sun's cascades (1600 to 3072, host/game_shadow.c) and the characters' own maps (NVN 0x34, 768 and less) are not this
 // image.
 #pragma once
 #include <cstdint>

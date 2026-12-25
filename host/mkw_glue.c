@@ -220,7 +220,7 @@ static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-/* A crash nothing handles: what, where (mkw.exe+offset: nx2/dllmap.py reads mkw.map the same way), and the guest
+/* A crash nothing handles: what, where (mkw.exe+offset: recomp/dllmap.py reads mkw.map the same way), and the guest
    state of the thread, as of its last call out of lifted code, with its frame chain from x29. */
 static uint64_t peek_guest(uint64_t a) {
     MEMORY_BASIC_INFORMATION mbi;
@@ -312,7 +312,7 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
             (unsigned long long)addr, (unsigned long long)(addr - (uint64_t)A64_MEM), base ? base + 1 : name,
             (unsigned long long)(rip - (uint64_t)mod));
 #ifdef _WIN32
-    {   /* the host stack from the faulting frame (x64 unwind data), as module+offset (nx2/samap.py maps mkw.exe's) */
+    {   /* the host stack from the faulting frame (x64 unwind data), as module+offset (recomp/samap.py maps mkw.exe's) */
         CONTEXT ctx = *info->ContextRecord;
         char hb[1024];
         int n = snprintf(hb, sizeof hb, "CRASH: host backtrace:");
@@ -497,7 +497,7 @@ static DWORD WINAPI prof_thread(void *p) {
 }
 /* HOS_SAMPLE=<thread name> (with HOS_PROFILE=<seconds>): that thread's instruction pointer sampled every millisecond;
    every interval the most frequent places, as module+offset of the leaf and of the first frame in mkw.exe under it
-   (what of ours called into wgpu or the system). nx2/samap.py maps the mkw.exe offsets to functions. */
+   (what of ours called into wgpu or the system). recomp/samap.py maps the mkw.exe offsets to functions. */
 static DWORD WINAPI sample_thread(void *p) {
     const char *want = (const char *)p;
     const DWORD ms = (DWORD)atoi(getenv("HOS_PROFILE")) * 1000;
@@ -880,10 +880,10 @@ void hos_gpu_queue_submit(int channel_fd, const uint64_t *entries, uint32_t n, i
     hos_gpu_submit(channel_fd, entries, n);
 }
 
-/* The loop-header interrupt polls (nx2/poll.py): the virtual cores (HOS_VCORES) ask a thread holding a core a
+/* The loop-header interrupt polls (recomp/poll.py): the virtual cores (HOS_VCORES) ask a thread holding a core a
    waiter should have to give it up there, so guest code with no nn::os call or SVC in it (a long job) is preempted
    as Horizon would preempt it. */
-/* (nx2/rtgen.py) the loop-header poll: the lifted code has cleared c->poll and calls this with no argument, so that the
+/* (recomp/rtgen.py) the loop-header poll: the lifted code has cleared c->poll and calls this with no argument, so that the
    compiler keeps guest registers in host registers across the loop header (a call handed the context could change any
    of it). The thread's context is the running one's (hos_ctx: a fiber's while it runs one), which is where the kick
    (hos_thread.c) set the flag; nothing here reads it */
@@ -896,7 +896,7 @@ void a64_poll(Ctx *c) {   /* (the old form, A64_POLL_CTX builds) */
     a64_poll_cur();
 }
 
-/* CNTPCT_EL0 at the NS2's 31.25 MHz (rt/a64_rt.c's default counts the Switch 1's 19.2 MHz). The SDK checks
+/* CNTPCT_EL0 at the original console's 31.25 MHz (rt/a64_rt.c's default counts the Switch 1's 19.2 MHz). The SDK checks
    nn::os::GetSystemTickFrequency against 31250000 at init and aborts otherwise. */
 uint64_t a64_cntpct_host(void) {
     static LARGE_INTEGER base;

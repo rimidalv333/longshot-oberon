@@ -55,6 +55,8 @@ struct DrawArgs {
     // (longshot) an occlusion query around the draw, inside its pass (vk_replay.cpp, RX_VK_OCC_QUERIES); none when null
     VkQueryPool occ_pool = VK_NULL_HANDLE;
     uint32_t occ_query = 0;
+    // (TURBO1 Phase 1) Stream op pointer for O(1) PreResolvedDraw lookup (null for synthetic / non-stream draws)
+    const uint8_t* op = nullptr;
 };
 
 /// A recording starts (its slot's descriptor pool and upload stream are reset); value: the timeline value it signals
@@ -68,7 +70,8 @@ bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n);
 /// side, then their draws in order. allow: only the replay that draws in stream order lets draws wait
 void fallback_batch_allow(bool on);
 bool fallback_batch_pending();
-bool fallback_batch_room();
+bool fallback_batch_room(bool indirect = false);   // (indirect: FBATCH4, one of the game's indirect draws)
+bool fallback_pack_wanted();   // (TURBO5, FBATCH4)
 void fallback_batch_flush(VkCommandBuffer cmd);
 /// (FBATCH2) The stream's op that ended a batch, for the log: which keep the draws from waiting for one another
 void fallback_batch_ended_by(uint32_t op);
@@ -88,6 +91,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
 void dry_mark_written(NvnState& s, bool compute, bool first);   // (longshot: the parallel replay's dry pass)
 void dry_marks_begin();   // (at the start of each dry pass: the last targets it skipped by are forgotten)
 void draw_stats(int64_t* draws, int64_t* skipped, int64_t* dispatches, int64_t* pipelines);
+/// (TURBO11.1) of draw_stats' pipelines those compiled in play, without the ones that came ready from a cache; all of them where that is not told apart
+int64_t draw_stats_compiled(int64_t all);
 void pipeline_sweep();   // (PR1: the new area's sweep, on the replay thread; vk_draw.cpp)
 void pipeline_area_present();   // (PR1: each present, from vk_replay.cpp log_frame_stats; vk_draw.cpp)
 void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms);
@@ -149,6 +154,8 @@ std::string state_list_snapshot(bool* present);
 /// the recording's stream (mapped at base), or UINT64_MAX when none overlaps
 /// (DREUSE1) Whether it is known at once that no update of the stream before this place lies over the range (false: ask ub_overlay)
 bool ub_no_update_over(uint64_t addr, uint64_t n);
+/// (TURBO5, AN1) Whether none does, looked up where it is not known
+bool ub_none_over(uint64_t addr, uint64_t n);
 uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(uint64_t n, uint64_t align), uint64_t align);
 /// Guest memory as the stream's place sees it: as submitted, the stream's uniform updates before it over it
 bool ub_read(uint64_t addr, void* dst, uint64_t n);
@@ -158,6 +165,22 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n);
 /// live in vk_draw.cpp's unnamed namespace; these are the ones the other files link to.
 VkResult extern_guarded_graphics(VkPipelineCache cache, const VkGraphicsPipelineCreateInfo* ci, VkPipeline* pl);
 VkResult extern_guarded_compute(VkPipelineCache cache, const VkComputePipelineCreateInfo* ci, VkPipeline* pl);
+
+// (TURBO1 Phase 1) Same-CCX Parallel Pre-Resolve entrypoints (implemented in vk_draw.cpp, driven by vk_replay.cpp)
+namespace par_resolve {
+struct ActiveWave;
+struct WaveMeta;
+struct WorkerArena;
+struct PreResolvedDraw;
+}   // namespace par_resolve
+void par_resolve_set_wave(par_resolve::ActiveWave* wave);
+void par_resolve_note_wave(int64_t dry_ns, int64_t par_ns, size_t wave_draws,
+                           const par_resolve::WorkerArena* arenas, int nchunks);
+void par_resolve_draw_worker(const NvnState& s, const DrawArgs& d, const uint8_t* op_ptr, int worker_id,
+                             const par_resolve::WaveMeta& meta, par_resolve::WorkerArena& arena,
+                             par_resolve::PreResolvedDraw& out);
+void par_resolve_log_stats();
+bool par_resolve_slotgen_on();
 VkResult extern_guarded_shader_module(const VkShaderModuleCreateInfo* ci, VkShaderModule* m);
 /// (longshot) The programs the driver faulted on (driver_faults.h): asked before a program's modules are made, and noted
 /// when making one faulted (vk_shader.cpp make_module)

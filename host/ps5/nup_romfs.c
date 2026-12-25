@@ -1,8 +1,8 @@
 /* PS5: the game's romfs read in place from its .nup package (host/ps5/nup_romfs.h).
 
-   The package's layout is nx2/nup.py's (that file's docstring): a TOC at 0x80 with titles, directories, files, a child
+   The package's layout is recomp/nup.py's (that file's docstring): a TOC at 0x80 with titles, directories, files, a child
    list and the names. The newest title (the update over the base) is the game's. A file's data is at its offset, as is,
-   or, when its codec byte is 1, as one zstd frame whose content is the file (40,588 of OoT's 186,587 romfs files,
+   or, when its codec byte is 1, as one zstd frame whose content is the file (40,588 of the game's 186,587 romfs files,
    2.85 GB unpacked). Plain files are read positionally from the package; a packed one is unpacked into memory when it
    is opened and kept while any handle has it open, and the most recent ones (up to 128 MiB) stay after that.
 

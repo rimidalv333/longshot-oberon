@@ -4,10 +4,10 @@ rem folder, the same as build.sh does on Linux/WSL, with the same eboot.bin from
 rem Windows tools (LLVM 18.1.8, Python 3.12 with the build's packages, a64emit.dll, zbic.dll, ps5-native-tool.exe) come in
 rem deps\windows\, the rest of what the build needs in deps\, as for build.sh.
 rem
-rem   build.cmd [your oot.nup] [--jobs N] [--out DIR]
+rem   build.cmd [your game.nup] [--jobs N] [--out DIR]
 rem (3.0.0) --skip-hash-check is passed by default: players with good dumps were told theirs was wrong. The build says so.
 rem
-rem Or put your oot.nup in this folder, beside build.cmd, and double-click it: the .nup beside it is used (no path to set
+rem Or put your game.nup in this folder, beside build.cmd, and double-click it: the .nup beside it is used (no path to set
 rem anywhere), and the options are the ones in build_args.txt (one line, e.g. --jobs 3) if it is there.
 rem A step that is done is not done again: after an interrupted run, run it again. The whole output is also in build.log.
 setlocal EnableExtensions
@@ -27,7 +27,8 @@ if not exist "%PY%" (
 )
 
 rem ---- the settings this release is built and tested with (build.sh sets the same) ----
-if not defined RX_FP_NATIVE set "RX_FP_NATIVE=1"
+if not defined RX_FP_NATIVE set "RX_FP_NATIVE=2"
+if not defined GAME_LIFT_FAST set "GAME_LIFT_FAST=1"
 if not defined PS5_PGO set "PS5_PGO=%HERE%\ps5\profiles\vk.profdata"
 
 rem ---- the game file ----
@@ -54,7 +55,7 @@ if %NUPS% GTR 1 (
     goto :fail
 )
 if not defined GAME (
-    echo build: no game file: put your oot.nup beside build.cmd ^(this folder^), or drag it onto build.cmd
+    echo build: no game file: put your game.nup beside build.cmd ^(this folder^), or drag it onto build.cmd
     goto :fail
 )
 

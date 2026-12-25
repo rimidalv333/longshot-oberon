@@ -12,6 +12,10 @@
    stay where the build put them (image.bin, romfs, longshot_shaders.bin, the shipped pipeline list, prompts/<face>/, texts/, language.txt),
    and so do the settings (longshot_options.ini; in the user folder when --user names one: host/options_path.c),
    longshot_env.txt and the saves (user/). */
+/* This port contains no game data. It is built by each user from a copy of the game they own and dumped themselves.
+   Distributing it already built — as a PKG, an FPKG, or an archive of the whole project with the game included —
+   distributes that copyrighted game to people who do not own it: that is piracy, and it is not endorsed by this
+   project's author. The lawful way to use this project is to build it yourself from your own copy. */
 #include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux) */
 #include <stdio.h>
 #include <string.h>
